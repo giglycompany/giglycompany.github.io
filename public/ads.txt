@@ -1,3 +1,1 @@
-# Google AdSense ads.txt for GitHub Pages / custom domain verification.
-# Uncomment the line below and replace pub-0000000000000000 with your AdSense Publisher ID (numbers after ca-pub-):
-# google.com, pub-0000000000000000, DIRECT, f08c47fec0942fa0
+google.com, pub-7386214030606777, DIRECT, f08c47fec0942fa0

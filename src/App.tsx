@@ -6,6 +6,7 @@ import {
   MatchRecord,
   UserProfile,
   ChatMessage,
+  SwipeQuota,
   isAdminEmail,
   ADMIN_EMAIL,
 } from './types';
@@ -24,7 +25,14 @@ import {
   AuthUserSession,
   getUserSwipedIds,
   checkMutualLikeAndMatch,
+  createDefaultSwipeQuota,
+  normalizeSwipeQuota,
+  applyPositiveSwipeToQuota,
+  applyAdRewardToQuota,
+  saveSwipeQuotaToFirestore,
+  subscribeToSwipeQuota,
 } from './lib/firebase';
+import { initAdSenseScript } from './lib/adsense';
 import { onAuthStateChanged } from 'firebase/auth';
 import { StartupAnimation } from './components/StartupAnimation';
 import { AuthScreen } from './components/AuthScreen';
@@ -38,6 +46,7 @@ import { ProfileScreen } from './components/ProfileScreen';
 import { AdminDashboard } from './components/AdminDashboard';
 import { Navbar } from './components/Navbar';
 import { NotificationToast } from './components/NotificationToast';
+import { RewardedAdModal } from './components/RewardedAdModal';
 import { formatWithCurrency, CurrencyInfo } from './lib/currency';
 
 function playNotificationChime() {
@@ -98,6 +107,14 @@ export default function App() {
 
   // Persistent Set of Swiped Profiles (Cards already reviewed)
   const [swipedIds, setSwipedIds] = useState<Set<string>>(new Set());
+
+  // 24-hour rolling swipe quota (Like + Super Like only; Pass is free)
+  const [swipeQuota, setSwipeQuota] = useState<SwipeQuota>(() => createDefaultSwipeQuota('guest-user'));
+  const [adModalState, setAdModalState] = useState<{
+    open: boolean;
+    attemptedAction?: 'right' | 'up' | null;
+    targetName?: string;
+  }>({ open: false });
 
   // Global Currency Preference (Dollar $, Euro €, Rupee ₹, Pound £, Yen ¥, CAD C$, AUD A$)
   const [currency, setCurrency] = useState<string>(() => {
@@ -162,6 +179,7 @@ export default function App() {
   // Seed Firestore & Listen to Auth state and local sessions on initial load
   useEffect(() => {
     seedInitialFirestoreData();
+    initAdSenseScript();
 
     // 1. Check local session first for instant resume
     const localSession = getActiveUserSession();
@@ -358,6 +376,38 @@ export default function App() {
     }
   }, [currentUserId]);
 
+  // Subscribe to user's 24-hour swipe quota & auto-reset rolling window
+  useEffect(() => {
+    if (!currentUserId || currentUserId === 'guest-user') {
+      setSwipeQuota(createDefaultSwipeQuota('guest-user'));
+      return;
+    }
+
+    const unsubQuota = subscribeToSwipeQuota(currentUserId, (quota) => {
+      setSwipeQuota(quota);
+    });
+
+    const checkWindowReset = () => {
+      setSwipeQuota((prev) => {
+        const { quota, didReset } = normalizeSwipeQuota(prev, currentUserId);
+        if (didReset) {
+          saveSwipeQuotaToFirestore(currentUserId, quota);
+          return quota;
+        }
+        return prev;
+      });
+    };
+
+    const interval = setInterval(checkWindowReset, 30000);
+    window.addEventListener('focus', checkWindowReset);
+
+    return () => {
+      unsubQuota();
+      clearInterval(interval);
+      window.removeEventListener('focus', checkWindowReset);
+    };
+  }, [currentUserId]);
+
   // Subscribe to real-time people who made an account from Firestore
   useEffect(() => {
     const unsubGigs = subscribeToGigs(
@@ -495,6 +545,8 @@ export default function App() {
     setMatches([]);
     setLastReadMessageIds({});
     setToastNotification(null);
+    setSwipeQuota(createDefaultSwipeQuota('guest-user'));
+    setAdModalState({ open: false });
     userBaselineLoadedRef.current = null;
     prevMatchesRef.current = [];
     setProfile({
@@ -557,9 +609,25 @@ export default function App() {
     setCurrentScreen('explore');
   };
 
-  // Handle Swipe with True Mutual Matching & Duplicate Prevention
+  // Handle Swipe with 24-Hour Positive Swipe Limit + True Mutual Matching
   const handleSwipe = async (item: GigItem, direction: 'left' | 'right' | 'up') => {
-    // 1. Permanently record swiped profile so it never reappears in deck
+    // 1. Enforce 5 positive swipes limit (Like & Super Like only; Pass is always free)
+    if (direction === 'right' || direction === 'up') {
+      const { quota: activeQuota } = normalizeSwipeQuota(swipeQuota, currentUserId);
+      if (activeQuota.remainingSwipes <= 0) {
+        setAdModalState({
+          open: true,
+          attemptedAction: direction,
+          targetName: item.client || item.title,
+        });
+        return;
+      }
+      const updatedQuota = applyPositiveSwipeToQuota(activeQuota);
+      setSwipeQuota(updatedQuota);
+      saveSwipeQuotaToFirestore(currentUserId, updatedQuota);
+    }
+
+    // 2. Permanently record swiped profile so it never reappears in deck
     setSwipedIds((prev) => {
       const next = new Set(prev);
       next.add(item.id);
@@ -570,12 +638,12 @@ export default function App() {
       return next;
     });
 
-    // 2. Perform True Mutual Match check:
+    // 3. Perform True Mutual Match check:
     // Only triggers a match if the other user has ALSO liked / superliked back!
     try {
       const matchResult = await checkMutualLikeAndMatch(currentUserId, profile, item, direction);
       if (matchResult.isMutual && matchResult.match) {
-        // 🎉 Genuine Mutual Match!
+        // Genuine Mutual Match!
         setMatches((prev) => [matchResult.match!, ...prev.filter((m) => m.id !== matchResult.match!.id)]);
         setIsSuperLikeMatch(direction === 'up');
         setMatchedOverlayJob(item);
@@ -583,6 +651,13 @@ export default function App() {
     } catch (err) {
       console.warn('Mutual match check warning:', err);
     }
+  };
+
+  // Grant +5 swipes when user finishes watching a rewarded ad
+  const handleRewardedAdEarned = () => {
+    const updatedQuota = applyAdRewardToQuota(swipeQuota);
+    setSwipeQuota(updatedQuota);
+    saveSwipeQuotaToFirestore(currentUserId, updatedQuota);
   };
 
   // Mark a conversation as read by recording the latest message id
@@ -894,6 +969,14 @@ export default function App() {
                   matchesCount={matches.length}
                   swipedIds={swipedIds}
                   currency={currency}
+                  remainingSwipes={swipeQuota.remainingSwipes}
+                  onQuotaLimitReached={(dir, item) =>
+                    setAdModalState({
+                      open: true,
+                      attemptedAction: dir,
+                      targetName: item.client || item.title,
+                    })
+                  }
                   onSwipe={handleSwipe}
                   onReshuffle={() => {}}
                 />
@@ -1046,6 +1129,18 @@ export default function App() {
               setIsSuperLikeMatch(false);
               setCurrentScreen('messages');
             }}
+          />
+        )}
+      </AnimatePresence>
+      {/* REWARDED AD UNLOCK MODAL */}
+      <AnimatePresence>
+        {adModalState.open && (
+          <RewardedAdModal
+            isOpen={adModalState.open}
+            attemptedAction={adModalState.attemptedAction}
+            targetName={adModalState.targetName}
+            onRewardEarned={handleRewardedAdEarned}
+            onClose={() => setAdModalState({ open: false })}
           />
         )}
       </AnimatePresence>

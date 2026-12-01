@@ -98,6 +98,20 @@ export function isAdminEmail(email?: string | null): boolean {
   return email.trim().toLowerCase() === ADMIN_EMAIL.toLowerCase();
 }
 
+export const DAILY_SWIPE_LIMIT = 5;
+export const SWIPES_PER_AD_UNLOCK = 5;
+export const SWIPE_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+export interface SwipeQuota {
+  userId: string;
+  remainingSwipes: number;
+  windowStartedAt: number | null;
+  windowResetAt: number | null;
+  adUnlocksInWindow: number;
+  totalAdUnlocks: number;
+  lastAdWatchedAt?: number | null;
+}
+
 export type AppScreen =
   | 'startup'
   | 'auth'
@@ -108,3 +122,4 @@ export type AppScreen =
   | 'messages'
   | 'profile'
   | 'admin';
+

@@ -71,6 +71,22 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "userId", "job", "expiresAt"]
+    },
+    "SwipeQuota": {
+      "title": "SwipeQuota",
+      "description": "User 24-hour positive swipe limit and rewarded ad unlock balance",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "remainingSwipes": { "type": "number" },
+        "windowStartedAt": { "type": ["number", "null"] },
+        "windowResetAt": { "type": ["number", "null"] },
+        "adUnlocksInWindow": { "type": "number" },
+        "totalAdUnlocks": { "type": "number" },
+        "lastAdWatchedAt": { "type": ["number", "null"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "remainingSwipes", "adUnlocksInWindow", "totalAdUnlocks"]
     }
   },
   "firestore": {

@@ -26,6 +26,7 @@ export function AdminDashboard({
   const [searchTerm, setSearchTerm] = useState('');
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
   const [firestoreGigs, setFirestoreGigs] = useState<GigItem[]>([]);
+  const [totalAdUnlocks, setTotalAdUnlocks] = useState<number>(0);
 
   const offersScrollRef = useRef<HTMLDivElement>(null);
   const wantsScrollRef = useRef<HTMLDivElement>(null);
@@ -111,6 +112,22 @@ export function AdminDashboard({
             });
             setFirestoreGigs(loaded);
           }
+        })
+        .catch(() => {});
+    } catch {}
+
+    // Query Firestore swipeQuotas for rewarded ad unlock analytics
+    try {
+      getDocs(collection(db, 'swipeQuotas'))
+        .then((snap) => {
+          let total = 0;
+          snap.forEach((docSnap) => {
+            const d = docSnap.data();
+            if (typeof d.totalAdUnlocks === 'number') {
+              total += d.totalAdUnlocks;
+            }
+          });
+          setTotalAdUnlocks(total);
         })
         .catch(() => {});
     } catch {}
@@ -367,11 +384,25 @@ export function AdminDashboard({
         </div>
 
         <div className="bg-white border-[2.5px] border-black rounded-[18px] p-4 shadow-[3px_4px_0px_0px_#000]">
-          <span className="text-[24px] font-display font-[800] text-[#000] block">
+          <span className="text-[24px] font-display font-[800] text-[#000] block tabular-nums">
             {stats.matchesMade}
           </span>
           <span className="text-[11px] font-bold text-[#6E6E6E] uppercase tracking-wider">
             Matches Made
+          </span>
+        </div>
+
+        <div className="bg-[#FFF9E6] border-[2.5px] border-black rounded-[18px] p-4 shadow-[3px_4px_0px_0px_#000] col-span-2 sm:col-span-3 flex items-center justify-between">
+          <div>
+            <span className="text-[11px] font-bold text-[#6E6E6E] uppercase tracking-wider block">
+              Rewarded Ad Unlocks (+5 Swipes)
+            </span>
+            <span className="text-[12px] font-semibold text-[#4A4A4A]">
+              Completed AdSense / rewarded unlocks across users
+            </span>
+          </div>
+          <span className="text-[24px] font-display font-[800] text-black tabular-nums">
+            {totalAdUnlocks}
           </span>
         </div>
       </div>

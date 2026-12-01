@@ -36,7 +36,15 @@ import {
   User,
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
-import { GigItem, MatchRecord, UserProfile } from '../types';
+import {
+  GigItem,
+  MatchRecord,
+  UserProfile,
+  SwipeQuota,
+  DAILY_SWIPE_LIMIT,
+  SWIPES_PER_AD_UNLOCK,
+  SWIPE_WINDOW_MS,
+} from '../types';
 
 // Initialize Firebase App
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
@@ -212,20 +220,129 @@ export async function logoutUser() {
   } catch {}
 }
 
+async function hashPasswordForStorage(password: string): Promise<string> {
+  const saltBytes = new Uint8Array(16);
+  crypto.getRandomValues(saltBytes);
+  const saltHex = Array.from(saltBytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+
+  const enc = new TextEncoder();
+  const keyMaterial = await crypto.subtle.importKey(
+    'raw',
+    enc.encode(password),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+  const derivedBits = await crypto.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      salt: saltBytes,
+      iterations: 100000,
+      hash: 'SHA-256',
+    },
+    keyMaterial,
+    256
+  );
+  const hashHex = Array.from(new Uint8Array(derivedBits))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  return `pbkdf2_v1:${saltHex}:${hashHex}`;
+}
+
+async function verifyPasswordHash(password: string, storedHash: string): Promise<boolean> {
+  const parts = storedHash.split(':');
+  if (parts.length !== 3 || parts[0] !== 'pbkdf2_v1') return false;
+  const [, saltHex, expectedHashHex] = parts;
+  const saltMatches = saltHex.match(/.{1,2}/g);
+  if (!saltMatches) return false;
+  const saltBytes = new Uint8Array(saltMatches.map((b) => parseInt(b, 16)));
+
+  const enc = new TextEncoder();
+  const keyMaterial = await crypto.subtle.importKey(
+    'raw',
+    enc.encode(password),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+  const derivedBits = await crypto.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      salt: saltBytes,
+      iterations: 100000,
+      hash: 'SHA-256',
+    },
+    keyMaterial,
+    256
+  );
+  const candidateHex = Array.from(new Uint8Array(derivedBits))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+
+  if (candidateHex.length !== expectedHashHex.length) return false;
+  let diff = 0;
+  for (let i = 0; i < candidateHex.length; i++) {
+    diff |= candidateHex.charCodeAt(i) ^ expectedHashHex.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+/**
+ * Checks whether an email is already registered in Firestore before starting OTP signup.
+ */
+export async function checkEmailAlreadyRegistered(email: string): Promise<boolean> {
+  const cleanEmail = email.trim().toLowerCase();
+  const accountKey = encodeEmailKey(cleanEmail);
+  const generatedUid = `usr_${accountKey}`;
+  try {
+    const accSnap = await getDoc(doc(db, 'accounts', accountKey));
+    if (accSnap.exists()) return true;
+    const userSnap = await getDoc(doc(db, 'users', generatedUid));
+    if (userSnap.exists()) return true;
+  } catch {}
+  return false;
+}
+
 /**
  * Robust User Authentication:
+ * Signup strictly requires a server-verified OTP token before any account is created.
  * First attempts Firebase Auth. If email/password is not enabled in Firebase project
- * (e.g. auth/operation-not-allowed), it seamlessly falls back to Firestore accounts collection
- * so real users can always create accounts, log in, and be saved to Firestore across devices.
+ * (e.g. auth/operation-not-allowed), it falls back to Firestore accounts collection
+ * with PBKDF2-hashed credentials.
  */
 export async function loginOrRegisterAccount(
   email: string,
   pass: string,
-  mode: 'login' | 'signup'
+  mode: 'login' | 'signup',
+  verificationToken?: string
 ): Promise<AuthUserSession> {
   const cleanEmail = email.trim().toLowerCase();
   const cleanPassword = pass.trim();
   const accountKey = encodeEmailKey(cleanEmail);
+
+  // Enforce mandatory email OTP verification BEFORE creating any account
+  if (mode === 'signup') {
+    if (!verificationToken || !verificationToken.trim()) {
+      throw new Error('Mandatory email OTP verification is required before creating your account.');
+    }
+
+    const tokenResp = await fetch('/api/auth/consume-signup-token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: cleanEmail,
+        verificationToken: verificationToken.trim(),
+      }),
+    });
+    const tokenResult = await tokenResp.json().catch(() => ({}));
+    if (!tokenResp.ok || !tokenResult?.valid) {
+      throw new Error(
+        tokenResult?.error || 'Email verification failed or expired. Please verify your OTP again.'
+      );
+    }
+  }
 
   // 1. Try Firebase Auth
   try {
@@ -252,6 +369,9 @@ export async function loginOrRegisterAccount(
           {
             email: cleanEmail,
             uid: userCred.user.uid,
+            ...(mode === 'signup'
+              ? { emailVerified: true, emailVerifiedAt: serverTimestamp() }
+              : {}),
             updatedAt: serverTimestamp(),
           },
           { merge: true }
@@ -261,32 +381,17 @@ export async function loginOrRegisterAccount(
       return session;
     }
   } catch (firebaseErr: any) {
-    // If user already exists in Firebase Auth during signup, attempt sign in:
     if (firebaseErr.code === 'auth/email-already-in-use') {
-      try {
-        const loginCred = await signInWithEmailAndPassword(auth, cleanEmail, cleanPassword);
-        const session: AuthUserSession = {
-          uid: loginCred.user.uid,
-          email: cleanEmail,
-          isNewUser: false,
-        };
-        localStorage.setItem('gigly_active_user', JSON.stringify(session));
-        return session;
-      } catch {
-        throw new Error('This email is already registered. Switch to the Log in tab to continue.');
-      }
+      throw new Error('This email is already registered. Switch to the Log in tab to continue.');
     }
 
-    // If Firebase Auth fails with invalid password/credential:
-    if (
-      firebaseErr.code === 'auth/wrong-password' ||
-      firebaseErr.code === 'auth/invalid-credential'
-    ) {
+    // If Firebase Auth fails with wrong-password, do not bypass unless Firestore holds a fallback hash
+    if (firebaseErr.code === 'auth/wrong-password') {
       throw new Error('Invalid email or password. Please verify your credentials.');
     }
 
-    // If Firebase Auth gives operation-not-allowed, network-request-failed, or user-not-found,
-    // seamlessly use Firestore account authentication so the user is never blocked!
+    // For auth/invalid-credential, auth/operation-not-allowed, auth/user-not-found, etc.,
+    // fall through to check Firestore-backed accounts (which still enforces password verification).
     console.warn('Firebase Auth fallback to Firestore account:', firebaseErr?.code || firebaseErr);
   }
 
@@ -306,10 +411,13 @@ export async function loginOrRegisterAccount(
       throw new Error('This email is already registered. Please switch to the Log in tab.');
     }
 
+    const passwordHash = await hashPasswordForStorage(cleanPassword);
     const newAccountData = {
       email: cleanEmail,
-      password: cleanPassword,
+      passwordHash,
       uid: generatedUid,
+      emailVerified: true,
+      emailVerifiedAt: serverTimestamp(),
       createdAt: serverTimestamp(),
     };
 
@@ -328,34 +436,39 @@ export async function loginOrRegisterAccount(
     localStorage.setItem('gigly_active_user', JSON.stringify(session));
     return session;
   } else {
-    // Mode is 'login'
+    // Mode is 'login' — strictly require verified credentials
     if (accSnap && accSnap.exists()) {
       const data = accSnap.data();
-      if (data && data.password && data.password !== cleanPassword) {
-        throw new Error('Incorrect password. Please verify your credentials.');
-      }
-      const session: AuthUserSession = {
-        uid: data.uid || generatedUid,
-        email: cleanEmail,
-        isNewUser: false,
-      };
-      localStorage.setItem('gigly_active_user', JSON.stringify(session));
-      return session;
-    }
-
-    // Check if user profile exists in Firestore users
-    try {
-      const userSnap = await getDoc(doc(db, 'users', generatedUid));
-      if (userSnap.exists()) {
+      if (data?.passwordHash) {
+        const ok = await verifyPasswordHash(cleanPassword, data.passwordHash);
+        if (!ok) {
+          throw new Error('Invalid email or password. Please verify your credentials.');
+        }
         const session: AuthUserSession = {
-          uid: generatedUid,
+          uid: data.uid || generatedUid,
           email: cleanEmail,
           isNewUser: false,
         };
         localStorage.setItem('gigly_active_user', JSON.stringify(session));
         return session;
       }
-    } catch {}
+
+      if (data?.password) {
+        if (data.password !== cleanPassword) {
+          throw new Error('Invalid email or password. Please verify your credentials.');
+        }
+        const session: AuthUserSession = {
+          uid: data.uid || generatedUid,
+          email: cleanEmail,
+          isNewUser: false,
+        };
+        localStorage.setItem('gigly_active_user', JSON.stringify(session));
+        return session;
+      }
+
+      // Account exists in Firebase Auth without a local passwordHash, meaning Firebase Auth rejected the credentials
+      throw new Error('Invalid email or password. Please verify your credentials.');
+    }
 
     throw new Error('No account found for this email. Switch to the Sign up tab to register!');
   }
@@ -1117,4 +1230,173 @@ export async function saveUserProfileToFirestore(userId: string, profile: UserPr
   }
 }
 
+export function createDefaultSwipeQuota(userId: string): SwipeQuota {
+  return {
+    userId,
+    remainingSwipes: DAILY_SWIPE_LIMIT,
+    windowStartedAt: null,
+    windowResetAt: null,
+    adUnlocksInWindow: 0,
+    totalAdUnlocks: 0,
+    lastAdWatchedAt: null,
+  };
+}
+
+/**
+ * Normalizes a quota record and resets it back to 5 swipes if the rolling 24-hour window elapsed.
+ */
+export function normalizeSwipeQuota(
+  quota: Partial<SwipeQuota> | null | undefined,
+  userId: string,
+  now = Date.now()
+): { quota: SwipeQuota; didReset: boolean } {
+  if (!quota) {
+    return { quota: createDefaultSwipeQuota(userId), didReset: false };
+  }
+
+  const windowResetAt = typeof quota.windowResetAt === 'number' ? quota.windowResetAt : null;
+  if (windowResetAt !== null && now >= windowResetAt) {
+    return {
+      quota: {
+        userId,
+        remainingSwipes: DAILY_SWIPE_LIMIT,
+        windowStartedAt: null,
+        windowResetAt: null,
+        adUnlocksInWindow: 0,
+        totalAdUnlocks: typeof quota.totalAdUnlocks === 'number' ? quota.totalAdUnlocks : 0,
+        lastAdWatchedAt: typeof quota.lastAdWatchedAt === 'number' ? quota.lastAdWatchedAt : null,
+      },
+      didReset: true,
+    };
+  }
+
+  return {
+    quota: {
+      userId,
+      remainingSwipes:
+        typeof quota.remainingSwipes === 'number' && quota.remainingSwipes >= 0
+          ? quota.remainingSwipes
+          : DAILY_SWIPE_LIMIT,
+      windowStartedAt: typeof quota.windowStartedAt === 'number' ? quota.windowStartedAt : null,
+      windowResetAt,
+      adUnlocksInWindow: typeof quota.adUnlocksInWindow === 'number' ? quota.adUnlocksInWindow : 0,
+      totalAdUnlocks: typeof quota.totalAdUnlocks === 'number' ? quota.totalAdUnlocks : 0,
+      lastAdWatchedAt: typeof quota.lastAdWatchedAt === 'number' ? quota.lastAdWatchedAt : null,
+    },
+    didReset: false,
+  };
+}
+
+export function applyPositiveSwipeToQuota(current: SwipeQuota, now = Date.now()): SwipeQuota {
+  const { quota } = normalizeSwipeQuota(current, current.userId, now);
+  const windowStartedAt = quota.windowStartedAt ?? now;
+  const windowResetAt = quota.windowResetAt ?? now + SWIPE_WINDOW_MS;
+  return {
+    ...quota,
+    remainingSwipes: Math.max(0, quota.remainingSwipes - 1),
+    windowStartedAt,
+    windowResetAt,
+  };
+}
+
+export function applyAdRewardToQuota(current: SwipeQuota, now = Date.now()): SwipeQuota {
+  const { quota } = normalizeSwipeQuota(current, current.userId, now);
+  const windowStartedAt = quota.windowStartedAt ?? now;
+  const windowResetAt = quota.windowResetAt ?? now + SWIPE_WINDOW_MS;
+  return {
+    ...quota,
+    remainingSwipes: quota.remainingSwipes + SWIPES_PER_AD_UNLOCK,
+    windowStartedAt,
+    windowResetAt,
+    adUnlocksInWindow: quota.adUnlocksInWindow + 1,
+    totalAdUnlocks: quota.totalAdUnlocks + 1,
+    lastAdWatchedAt: now,
+  };
+}
+
+export function getCachedSwipeQuota(userId: string): SwipeQuota {
+  if (!userId || userId === 'guest-user') {
+    return createDefaultSwipeQuota('guest-user');
+  }
+  try {
+    const raw = localStorage.getItem(`gigly_swipe_quota_${userId}`);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      const { quota } = normalizeSwipeQuota(parsed, userId);
+      return quota;
+    }
+  } catch {}
+  return createDefaultSwipeQuota(userId);
+}
+
+export async function saveSwipeQuotaToFirestore(userId: string, quota: SwipeQuota) {
+  if (!userId || userId === 'guest-user') return;
+  const cleanQuota: SwipeQuota = {
+    ...quota,
+    userId,
+  };
+
+  try {
+    localStorage.setItem(`gigly_swipe_quota_${userId}`, JSON.stringify(cleanQuota));
+  } catch {}
+
+  const quotaPath = `swipeQuotas/${userId}`;
+  try {
+    await setDoc(
+      doc(db, 'swipeQuotas', userId),
+      {
+        ...cleanQuota,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, quotaPath);
+  }
+}
+
+export function subscribeToSwipeQuota(
+  userId: string,
+  onUpdate: (quota: SwipeQuota) => void
+): () => void {
+  if (!userId || userId === 'guest-user') {
+    onUpdate(createDefaultSwipeQuota('guest-user'));
+    return () => {};
+  }
+
+  // Emit cached immediately for 0ms UI state
+  const cached = getCachedSwipeQuota(userId);
+  onUpdate(cached);
+
+  const quotaPath = `swipeQuotas/${userId}`;
+  try {
+    return onSnapshot(
+      doc(db, 'swipeQuotas', userId),
+      (snapshot) => {
+        if (snapshot.exists()) {
+          const { quota, didReset } = normalizeSwipeQuota(snapshot.data() as SwipeQuota, userId);
+          try {
+            localStorage.setItem(`gigly_swipe_quota_${userId}`, JSON.stringify(quota));
+          } catch {}
+          onUpdate(quota);
+          if (didReset) {
+            saveSwipeQuotaToFirestore(userId, quota);
+          }
+        } else {
+          // Persist initial quota if local cache has activity or keep default
+          const initial = getCachedSwipeQuota(userId);
+          onUpdate(initial);
+        }
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.GET, quotaPath);
+      }
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, quotaPath);
+    return () => {};
+  }
+}
+
 export default app;
+

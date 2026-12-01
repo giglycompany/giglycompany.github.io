@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { motion, useMotionValue, useTransform, AnimatePresence } from 'motion/react';
 import { X, Star, Heart, RotateCcw, Sparkles, Filter, Check, ChevronDown, Briefcase } from 'lucide-react';
-import { GigItem, GigCategory, GIG_CATEGORIES } from '../types';
+import { GigItem, GigCategory, GIG_CATEGORIES, DAILY_SWIPE_LIMIT } from '../types';
 import { GiglyLogo } from './GiglyLogo';
 import { SuperlikeAnimation } from './SuperlikeAnimation';
 import { formatWithCurrency } from '../lib/currency';
@@ -12,6 +12,8 @@ interface ExploreDeckProps {
   matchesCount: number;
   swipedIds?: Set<string>;
   currency?: string;
+  remainingSwipes?: number;
+  onQuotaLimitReached?: (direction: 'right' | 'up', item: GigItem) => void;
   onSwipe: (item: GigItem, direction: 'left' | 'right' | 'up') => void;
   onReshuffle: () => void;
 }
@@ -31,6 +33,8 @@ export function ExploreDeck({
   matchesCount,
   swipedIds: externalSwipedIds,
   currency = '$',
+  remainingSwipes = DAILY_SWIPE_LIMIT,
+  onQuotaLimitReached,
   onSwipe,
   onReshuffle,
 }: ExploreDeckProps) {
@@ -152,6 +156,12 @@ export function ExploreDeck({
     const topCard = availableItems[0];
     const cardTitle = topCard.client || topCard.title || 'Profile';
 
+    // Only Like ('right') and Super Like ('up') consume daily swipe quota; Pass ('left') is always free
+    if ((direction === 'right' || direction === 'up') && remainingSwipes <= 0) {
+      onQuotaLimitReached?.(direction, topCard);
+      return;
+    }
+
     setInternalSwipedIds((prev) => new Set([...prev, topCard.id]));
 
     if (direction === 'right') {
@@ -169,6 +179,11 @@ export function ExploreDeck({
     if (availableItems.length === 0 || isSuperLiking) return;
     const topCard = availableItems[0];
     const cardTitle = topCard.client || topCard.title || 'Profile';
+
+    if (remainingSwipes <= 0) {
+      onQuotaLimitReached?.('up', topCard);
+      return;
+    }
 
     setIsSuperLiking(true);
     setSuperLikedItem(topCard);

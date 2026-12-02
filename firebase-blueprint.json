@@ -90,6 +90,34 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "remainingSwipes", "adUnlocksInWindow", "totalAdUnlocks"]
+    },
+    "AdminSnapshot": {
+      "title": "AdminSnapshot",
+      "description": "Daily 12:00 AM admin portal account and platform metrics snapshot",
+      "type": "object",
+      "properties": {
+        "date": { "type": "string" },
+        "totalUsers": { "type": "number" },
+        "activeUsers": { "type": "number" },
+        "inactiveUsers": { "type": "number" },
+        "freelancers": { "type": "number" },
+        "businesses": { "type": "number" },
+        "matchesMade": { "type": "number" },
+        "totalAdUnlocks": { "type": "number" },
+        "totalVisits": { "type": "number" },
+        "syncedAtMs": { "type": "number" },
+        "syncedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["date", "totalUsers", "activeUsers", "inactiveUsers", "freelancers", "businesses", "matchesMade"]
+    },
+    "PlatformMetric": {
+      "title": "PlatformMetric",
+      "description": "Real platform visit and session counter",
+      "type": "object",
+      "properties": {
+        "totalVisits": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      }
     }
   },
   "firestore": {

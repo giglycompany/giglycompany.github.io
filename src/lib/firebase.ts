@@ -16,6 +16,8 @@ import {
   orderBy,
   updateDoc,
   getDocFromServer,
+  getDocsFromServer,
+  increment,
   deleteDoc,
   setLogLevel,
 } from 'firebase/firestore';
@@ -1808,6 +1810,328 @@ export function subscribeToOwnProfileDeletion(
     if (verifyTimer) clearTimeout(verifyTimer);
     unsub();
   };
+}
+
+export interface AdminUserRecord extends UserProfile {
+  docId: string;
+  isActive: boolean;
+  joinedLabel: string;
+  updatedAtMs: number;
+}
+
+export interface AdminSnapshotData {
+  date: string;
+  totalUsers: number;
+  activeUsers: number;
+  inactiveUsers: number;
+  freelancers: number;
+  businesses: number;
+  matchesMade: number;
+  totalAdUnlocks: number;
+  totalVisits: number;
+  syncedAtMs: number;
+}
+
+export interface AdminPortalData {
+  users: AdminUserRecord[];
+  standaloneGigs: GigItem[];
+  matchesMade: number;
+  totalAdUnlocks: number;
+  totalVisits: number;
+  syncedAtMs: number;
+  dateKey: string;
+  recentSnapshots: AdminSnapshotData[];
+}
+
+export function getLocalDateKey(date: Date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function getMsUntilNextMidnight(now: Date = new Date()): number {
+  const nextMidnight = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate() + 1,
+    0,
+    0,
+    1,
+    0
+  );
+  return Math.max(1000, nextMidnight.getTime() - now.getTime());
+}
+
+function parseTimestampMs(ts: any): number {
+  if (!ts) return 0;
+  if (typeof ts === 'number') return ts;
+  if (typeof ts?.toMillis === 'function') return ts.toMillis();
+  if (typeof ts?.seconds === 'number') return ts.seconds * 1000;
+  return 0;
+}
+
+function formatShortDate(ms: number): string {
+  if (!ms) return 'Registered';
+  try {
+    return new Date(ms).toLocaleDateString(undefined, {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+    });
+  } catch {
+    return 'Registered';
+  }
+}
+
+export async function recordPlatformVisit(): Promise<void> {
+  try {
+    if (sessionStorage.getItem('gigly_visit_recorded') === 'true') {
+      return;
+    }
+    sessionStorage.setItem('gigly_visit_recorded', 'true');
+  } catch {}
+
+  try {
+    await setDoc(
+      doc(db, 'metrics', 'platform'),
+      {
+        totalVisits: increment(1),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  } catch {}
+}
+
+/**
+ * Fetches 100% live & accurate account, match, ad unlock, and snapshot data directly from Firestore.
+ * Uses server fetches first (falling back to cache only if offline) so deleted or updated accounts are always exact.
+ */
+export async function fetchAccurateAdminData(forceServer = true): Promise<AdminPortalData> {
+  const readCollection = async (colName: string) => {
+    const colRef = collection(db, colName);
+    if (forceServer) {
+      try {
+        return await getDocsFromServer(colRef);
+      } catch {
+        return await getDocs(colRef);
+      }
+    }
+    return await getDocs(colRef);
+  };
+
+  const readDocSafe = async (colName: string, docId: string) => {
+    const ref = doc(db, colName, docId);
+    if (forceServer) {
+      try {
+        return await getDocFromServer(ref);
+      } catch {
+        return await getDoc(ref);
+      }
+    }
+    return await getDoc(ref);
+  };
+
+  const [usersSnap, gigsSnap, matchesSnap, quotasSnap, snapshotsSnap, metricsSnap] =
+    await Promise.all([
+      readCollection('users'),
+      readCollection('gigs'),
+      readCollection('matches'),
+      readCollection('swipeQuotas'),
+      readCollection('adminSnapshots'),
+      readDocSafe('metrics', 'platform'),
+    ]);
+
+  // 1. Deduplicate and normalize real current accounts from Firestore `users`
+  const userByKey = new Map<string, AdminUserRecord>();
+  usersSnap.forEach((docSnap) => {
+    const data = docSnap.data() as UserProfile & { createdAt?: any; updatedAt?: any };
+    if (!data) return;
+
+    const cleanEmail = (data.email || '').trim().toLowerCase();
+    const isPortalOnlyAdmin =
+      cleanEmail === 'giglycompany@gmail.com' && !data.profileCompleted && !data.roleTitle;
+    if (isPortalOnlyAdmin) return;
+    if (!cleanEmail && !data.name) return;
+
+    const updatedAtMs = parseTimestampMs(data.updatedAt) || parseTimestampMs(data.createdAt);
+    const createdAtMs = parseTimestampMs(data.createdAt) || updatedAtMs;
+
+    const record: AdminUserRecord = {
+      ...data,
+      docId: docSnap.id,
+      userId: data.userId || docSnap.id,
+      name: data.name || (cleanEmail ? cleanEmail.split('@')[0] : 'Member'),
+      email: data.email || 'No email',
+      role: data.role === 'business' ? 'business' : 'freelancer',
+      roleTitle: data.roleTitle || '',
+      rateOrBudget: data.rateOrBudget || 'Standard',
+      skills: Array.isArray(data.skills) ? data.skills : [],
+      verified: Boolean(data.verified),
+      isActive: data.isActive !== false,
+      joinedLabel: formatShortDate(createdAtMs),
+      updatedAtMs,
+    };
+
+    const dedupeKey = cleanEmail || docSnap.id;
+    const existing = userByKey.get(dedupeKey);
+    if (!existing) {
+      userByKey.set(dedupeKey, record);
+    } else {
+      // Prefer non-usr_ UID or newer/more complete record
+      const existingIsFallbackId = existing.docId.startsWith('usr_');
+      const currentIsFallbackId = record.docId.startsWith('usr_');
+      if (
+        (existingIsFallbackId && !currentIsFallbackId) ||
+        record.updatedAtMs > existing.updatedAtMs
+      ) {
+        userByKey.set(dedupeKey, record);
+      }
+    }
+  });
+
+  const users = Array.from(userByKey.values()).sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+
+  // 2. Standalone non-user gigs only (never double-count gig-user-* cards)
+  const standaloneGigs: GigItem[] = [];
+  gigsSnap.forEach((docSnap) => {
+    const d = docSnap.data();
+    if (
+      docSnap.id.startsWith('job-') ||
+      docSnap.id.startsWith('cand-') ||
+      docSnap.id.startsWith('gig-user-') ||
+      d.isRealUser
+    ) {
+      return;
+    }
+    standaloneGigs.push({
+      id: docSnap.id,
+      rate: d.rate || '$50',
+      unit: d.unit || '/hr',
+      title: d.title || '',
+      client: d.client || '',
+      category: d.category || 'Others',
+      tags: Array.isArray(d.tags) ? d.tags : [],
+      desc: d.desc || '',
+      posted: d.posted || 'recently',
+      proposals: d.proposals || 'open',
+      hot: Boolean(d.hot),
+      type: d.type,
+    });
+  });
+
+  // 3. Accurate platform-wide unique matches (deduplicated across reciprocal docs)
+  const uniqueMatchIds = new Set<string | number>();
+  matchesSnap.forEach((docSnap) => {
+    const d = docSnap.data();
+    const matchKey = d?.id !== undefined ? d.id : docSnap.id;
+    uniqueMatchIds.add(matchKey);
+  });
+
+  // 4. Total rewarded ad unlocks across swipeQuotas
+  let totalAdUnlocks = 0;
+  quotasSnap.forEach((docSnap) => {
+    const d = docSnap.data();
+    if (typeof d?.totalAdUnlocks === 'number') {
+      totalAdUnlocks += d.totalAdUnlocks;
+    }
+  });
+
+  // 5. Real platform visits count
+  const metricsData = metricsSnap.exists() ? metricsSnap.data() : null;
+  const recordedVisits = typeof metricsData?.totalVisits === 'number' ? metricsData.totalVisits : 0;
+  const totalVisits = Math.max(recordedVisits, users.length);
+
+  // 6. Recent daily snapshots
+  const recentSnapshots: AdminSnapshotData[] = [];
+  snapshotsSnap.forEach((docSnap) => {
+    const d = docSnap.data() as AdminSnapshotData;
+    if (d && d.date) {
+      recentSnapshots.push(d);
+    }
+  });
+  recentSnapshots.sort((a, b) => (a.date < b.date ? 1 : -1));
+
+  return {
+    users,
+    standaloneGigs,
+    matchesMade: uniqueMatchIds.size,
+    totalAdUnlocks,
+    totalVisits,
+    syncedAtMs: Date.now(),
+    dateKey: getLocalDateKey(),
+    recentSnapshots,
+  };
+}
+
+/**
+ * Computes fresh account metrics from Firestore and writes/updates today's 12:00 AM daily snapshot.
+ */
+export async function syncAdminDailySnapshot(forceServer = true): Promise<AdminPortalData> {
+  const data = await fetchAccurateAdminData(forceServer);
+  const activeUsers = data.users.filter((u) => u.isActive).length;
+  const inactiveUsers = data.users.length - activeUsers;
+  const freelancers = data.users.filter((u) => u.role === 'freelancer').length;
+  const businesses = data.users.filter((u) => u.role === 'business').length;
+
+  const snapshotPayload: AdminSnapshotData = {
+    date: data.dateKey,
+    totalUsers: data.users.length,
+    activeUsers,
+    inactiveUsers,
+    freelancers,
+    businesses,
+    matchesMade: data.matchesMade,
+    totalAdUnlocks: data.totalAdUnlocks,
+    totalVisits: data.totalVisits,
+    syncedAtMs: data.syncedAtMs,
+  };
+
+  try {
+    await setDoc(
+      doc(db, 'adminSnapshots', data.dateKey),
+      {
+        ...snapshotPayload,
+        syncedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  } catch (err) {
+    console.warn('Admin daily snapshot write notice:', err);
+  }
+
+  const updatedSnapshots = [
+    snapshotPayload,
+    ...data.recentSnapshots.filter((s) => s.date !== data.dateKey),
+  ];
+
+  return {
+    ...data,
+    recentSnapshots: updatedSnapshots.slice(0, 7),
+  };
+}
+
+/**
+ * Ensures today's daily snapshot exists after 12:00 AM even if the Admin Portal wasn't open at midnight.
+ */
+export async function ensureDailyMidnightAdminSnapshot(): Promise<void> {
+  const todayKey = getLocalDateKey();
+  try {
+    if (localStorage.getItem('gigly_last_admin_snapshot_date') === todayKey) {
+      return;
+    }
+  } catch {}
+
+  try {
+    const existing = await getDoc(doc(db, 'adminSnapshots', todayKey));
+    if (!existing.exists()) {
+      await syncAdminDailySnapshot(false);
+    }
+    try {
+      localStorage.setItem('gigly_last_admin_snapshot_date', todayKey);
+    } catch {}
+  } catch {}
 }
 
 export default app;

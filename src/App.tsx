@@ -34,6 +34,9 @@ import {
   deleteUserAccount,
   clearUserLocalCaches,
   subscribeToOwnProfileDeletion,
+  recordPlatformVisit,
+  ensureDailyMidnightAdminSnapshot,
+  getMsUntilNextMidnight,
 } from './lib/firebase';
 import { initAdSenseScript } from './lib/adsense';
 import { onAuthStateChanged } from 'firebase/auth';
@@ -184,6 +187,8 @@ export default function App() {
   useEffect(() => {
     seedInitialFirestoreData();
     initAdSenseScript();
+    recordPlatformVisit();
+    ensureDailyMidnightAdminSnapshot();
 
     // 1. Check local session first for instant resume
     const localSession = getActiveUserSession();
@@ -293,6 +298,21 @@ export default function App() {
     });
 
     return () => unsubAuth();
+  }, []);
+
+  // Schedule automatic 12:00 AM daily snapshot sync whenever the app stays open across midnight
+  useEffect(() => {
+    let midnightTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleNextMidnight = () => {
+      midnightTimer = setTimeout(() => {
+        ensureDailyMidnightAdminSnapshot();
+        scheduleNextMidnight();
+      }, getMsUntilNextMidnight());
+    };
+    scheduleNextMidnight();
+    return () => {
+      if (midnightTimer) clearTimeout(midnightTimer);
+    };
   }, []);
 
   // Subscribe to user-specific matches in Firestore

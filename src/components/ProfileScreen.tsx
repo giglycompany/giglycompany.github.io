@@ -409,8 +409,8 @@ export function ProfileScreen({
         )}
       </div>
 
-      {/* Delete Account Option */}
-      {onDeleteAccount && (
+      {/* Delete Account Option (never shown for admin account) */}
+      {onDeleteAccount && !isAdminEmail(profile.email) && (
         <div className="mt-4 p-4 bg-[#FFF5F5] border-[2.5px] border-black rounded-[20px] shadow-[3px_4px_0px_0px_#000] flex items-center justify-between gap-3">
           <div className="min-w-0">
             <div className="font-display font-[800] text-[13.5px] text-black">Delete Account</div>
@@ -434,7 +434,7 @@ export function ProfileScreen({
 
       {/* Delete Account Confirmation Modal */}
       <AnimatePresence>
-        {showDeleteModal && (
+        {showDeleteModal && !isAdminEmail(profile.email) && (
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}

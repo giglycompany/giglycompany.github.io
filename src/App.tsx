@@ -609,6 +609,9 @@ export default function App() {
   const handleDeleteAccount = async () => {
     const uidToDelete = auth.currentUser?.uid || currentUserId;
     const emailToDelete = profile.email || auth.currentUser?.email || '';
+    if (isAdminEmail(emailToDelete)) {
+      return;
+    }
     await deleteUserAccount(uidToDelete, emailToDelete);
     setCurrentUserId('guest-user');
     setMatches([]);
@@ -1127,7 +1130,11 @@ export default function App() {
                   onCurrencyChange={handleCurrencyChange}
                   onUpdateProfile={handleUpdateProfile}
                   onLogout={handleLogout}
-                  onDeleteAccount={handleDeleteAccount}
+                  onDeleteAccount={
+                    isAdminEmail(profile.email) || isAdminEmail(auth.currentUser?.email)
+                      ? undefined
+                      : handleDeleteAccount
+                  }
                   onOpenAdmin={() => {
                     sessionStorage.setItem('gigly_admin_session', 'true');
                     setCurrentScreen('admin');

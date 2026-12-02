@@ -47,6 +47,7 @@ import {
   DAILY_SWIPE_LIMIT,
   SWIPES_PER_AD_UNLOCK,
   SWIPE_WINDOW_MS,
+  isAdminEmail,
 } from '../types';
 
 // Initialize Firebase App
@@ -1657,11 +1658,15 @@ export function clearUserLocalCaches(userId: string, email?: string) {
  * and mark all partner match/chat records as "Account Deleted".
  */
 export async function deleteUserAccount(userId: string, email?: string): Promise<void> {
+  const cleanEmail = (email || auth.currentUser?.email || '').trim().toLowerCase();
+  if (isAdminEmail(cleanEmail)) {
+    throw new Error('Administrator account cannot be deleted.');
+  }
+
   const idSet = new Set<string>();
   if (userId && userId !== 'guest-user') idSet.add(userId);
   if (auth.currentUser?.uid) idSet.add(auth.currentUser.uid);
 
-  const cleanEmail = (email || auth.currentUser?.email || '').trim().toLowerCase();
   const accountKey = cleanEmail ? encodeEmailKey(cleanEmail) : '';
   if (accountKey) {
     idSet.add(`usr_${accountKey}`);

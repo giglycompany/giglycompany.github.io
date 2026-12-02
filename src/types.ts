@@ -84,6 +84,7 @@ export interface UserProfile {
   avatarInitials: string;
   verified: boolean;
   profileCompleted?: boolean;
+  isActive?: boolean;
   stats: {
     appliedOrPosted: number;
     hired: number;

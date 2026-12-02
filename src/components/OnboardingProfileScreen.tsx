@@ -168,6 +168,7 @@ export function OnboardingProfileScreen({
       avatarInitials: initials,
       verified: true,
       profileCompleted: true,
+      isActive: true,
       stats: {
         appliedOrPosted: role === 'freelancer' ? 1 : 1,
         hired: 0,

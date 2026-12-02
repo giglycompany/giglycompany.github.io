@@ -576,6 +576,18 @@ export function subscribeToGigs(
   let usersList: GigItem[] = [];
   let gigsList: GigItem[] = [];
   let localList: GigItem[] = [];
+  let localInactiveIds = new Set<string>();
+  let firestoreInactiveIds = new Set<string>();
+
+  const recordInactiveId = (set: Set<string>, id?: string | null) => {
+    if (!id) return;
+    set.add(id);
+    if (!id.startsWith('gig-user-')) {
+      set.add(`gig-user-${id}`);
+    } else {
+      set.add(id.replace('gig-user-', ''));
+    }
+  };
 
   const emitCombined = () => {
     const map = new Map<string, GigItem>();
@@ -591,23 +603,32 @@ export function subscribeToGigs(
       return false;
     };
 
+    const isInactive = (item: GigItem) => {
+      return (
+        firestoreInactiveIds.has(item.id) ||
+        (item.userId ? firestoreInactiveIds.has(item.userId) : false) ||
+        localInactiveIds.has(item.id) ||
+        (item.userId ? localInactiveIds.has(item.userId) : false)
+      );
+    };
+
     // 1. Add real users who registered as target role
     usersList.forEach((item) => {
-      if (!isSelf(item)) {
+      if (!isSelf(item) && !isInactive(item)) {
         map.set(item.id, item);
       }
     });
 
     // 2. Add gigs created for this target role
     gigsList.forEach((item) => {
-      if (!isSelf(item) && !map.has(item.id)) {
+      if (!isSelf(item) && !isInactive(item) && !map.has(item.id)) {
         map.set(item.id, item);
       }
     });
 
     // 3. Add local real profiles from other accounts (useful for preview/testing)
     localList.forEach((item) => {
-      if (!isSelf(item) && !map.has(item.id)) {
+      if (!isSelf(item) && !isInactive(item) && !map.has(item.id)) {
         map.set(item.id, item);
       }
     });
@@ -619,14 +640,20 @@ export function subscribeToGigs(
   // 1. Load real profiles from localStorage
   try {
     const foundLocal: GigItem[] = [];
+    const nextLocalInactive = new Set<string>();
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i);
       if (k && k.startsWith('gigly_profile_')) {
         const raw = localStorage.getItem(k);
         if (raw) {
           const p = JSON.parse(raw);
+          if (p && p.isActive === false) {
+            recordInactiveId(nextLocalInactive, p.userId);
+            continue;
+          }
           if (
             p &&
+            p.isActive !== false &&
             (p.role || '').toLowerCase() === targetRole &&
             (p.name || p.roleTitle) &&
             p.userId !== currentUserId &&
@@ -637,6 +664,7 @@ export function subscribeToGigs(
         }
       }
     }
+    localInactiveIds = nextLocalInactive;
     localList = foundLocal;
     emitCombined();
   } catch {}
@@ -646,12 +674,19 @@ export function subscribeToGigs(
     .then((snap) => {
       if (!snap.empty) {
         const list: GigItem[] = [];
+        const nextInactive = new Set<string>();
         snap.forEach((docSnap) => {
           const data = docSnap.data() as UserProfile;
           const userRole = (data?.role || '').toLowerCase();
           const docId = docSnap.id;
+          if (data && data.isActive === false) {
+            recordInactiveId(nextInactive, docId);
+            recordInactiveId(nextInactive, data.userId);
+            return;
+          }
           if (
             data &&
+            data.isActive !== false &&
             userRole === targetRole &&
             (data.name || data.roleTitle || data.profileCompleted) &&
             docId !== currentUserId &&
@@ -661,6 +696,7 @@ export function subscribeToGigs(
             list.push(convertProfileToGigItem(data, docId));
           }
         });
+        firestoreInactiveIds = nextInactive;
         usersList = list;
         emitCombined();
       }
@@ -674,12 +710,19 @@ export function subscribeToGigs(
       collection(db, 'users'),
       (snapshot) => {
         const list: GigItem[] = [];
+        const nextInactive = new Set<string>();
         snapshot.forEach((docSnap) => {
           const data = docSnap.data() as UserProfile;
           const userRole = (data?.role || '').toLowerCase();
           const docId = docSnap.id;
+          if (data && data.isActive === false) {
+            recordInactiveId(nextInactive, docId);
+            recordInactiveId(nextInactive, data.userId);
+            return;
+          }
           if (
             data &&
+            data.isActive !== false &&
             userRole === targetRole &&
             (data.name || data.roleTitle || data.profileCompleted) &&
             docId !== currentUserId &&
@@ -689,6 +732,7 @@ export function subscribeToGigs(
             list.push(convertProfileToGigItem(data, docId));
           }
         });
+        firestoreInactiveIds = nextInactive;
         usersList = list;
         emitCombined();
       },
@@ -706,6 +750,9 @@ export function subscribeToGigs(
         snap.forEach((docSnap) => {
           const data = docSnap.data();
           if (docSnap.id.startsWith('job-') || docSnap.id.startsWith('cand-')) {
+            return;
+          }
+          if (data.isActive === false) {
             return;
           }
           if (
@@ -747,6 +794,9 @@ export function subscribeToGigs(
         snapshot.forEach((docSnap) => {
           const data = docSnap.data();
           if (docSnap.id.startsWith('job-') || docSnap.id.startsWith('cand-')) {
+            return;
+          }
+          if (data.isActive === false) {
             return;
           }
           if (
@@ -1169,10 +1219,13 @@ export async function saveUserProfileToFirestore(userId: string, profile: UserPr
     effectiveId = profile.userId || (profile.email ? `usr_${encodeEmailKey(profile.email)}` : `usr_${Date.now()}`);
   }
 
+  const isProfileActive = profile.isActive !== false;
+
   const cleanProfile: UserProfile = {
     ...profile,
     userId: effectiveId,
     profileCompleted: true,
+    isActive: isProfileActive,
   };
 
   // 1. Immediately cache locally
@@ -1192,6 +1245,7 @@ export async function saveUserProfileToFirestore(userId: string, profile: UserPr
       {
         ...cleanProfile,
         userId: effectiveId,
+        isActive: isProfileActive,
         updatedAt: serverTimestamp(),
       },
       { merge: true }
@@ -1200,14 +1254,24 @@ export async function saveUserProfileToFirestore(userId: string, profile: UserPr
     handleFirestoreError(err, OperationType.WRITE, userPath);
   }
 
-  // 3. Persist as an active talent/gig card for the opposite role to discover
+  // 3. Persist or hide discoverable talent/gig card for the opposite role
   try {
     const gigDocRef = doc(db, 'gigs', `gig-user-${effectiveId}`);
+    if (!isProfileActive) {
+      try {
+        await deleteDoc(gigDocRef);
+      } catch {
+        await setDoc(gigDocRef, { isActive: false, updatedAt: serverTimestamp() }, { merge: true });
+      }
+      return;
+    }
+
     const isFreelancer = (cleanProfile.role || '').toLowerCase() === 'freelancer';
     const gigData: any = {
       id: `gig-user-${effectiveId}`,
       userId: effectiveId,
       isRealUser: true,
+      isActive: true,
       type: isFreelancer ? 'candidate' : 'job',
       rate: cleanProfile.rateOrBudget || (isFreelancer ? '$60 / hr' : '$1,500 project'),
       unit: '',

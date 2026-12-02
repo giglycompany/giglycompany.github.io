@@ -168,6 +168,7 @@ export default function App() {
       avatarInitials: '',
       verified: false,
       profileCompleted: false,
+      isActive: true,
       stats: {
         appliedOrPosted: 0,
         hired: 0,
@@ -517,6 +518,7 @@ export default function App() {
       ...newProfile,
       userId: uid,
       profileCompleted: true,
+      isActive: newProfile.isActive !== false,
     };
 
     // 1. Immediately save to local storage
@@ -560,6 +562,7 @@ export default function App() {
       avatarInitials: '',
       verified: false,
       profileCompleted: false,
+      isActive: true,
       stats: {
         appliedOrPosted: 0,
         hired: 0,

@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { motion } from 'motion/react';
 import { UserProfile, isAdminEmail } from '../types';
-import { Check, Edit3, ShieldCheck, Star, LogOut, Mail, Tag, Shield } from 'lucide-react';
+import { Check, Edit3, ShieldCheck, Star, LogOut, Mail, Tag, Shield, Eye, EyeOff } from 'lucide-react';
 import { CurrencyDropdown } from './CurrencyDropdown';
 import { CurrencyInfo, formatWithCurrency, updateInputWithCurrency } from '../lib/currency';
 
@@ -101,11 +101,75 @@ export function ProfileScreen({
             </p>
           </div>
           <div className="px-3 py-1.5 bg-[#FFF9E6] border-2 border-black rounded-full text-[11px] font-extrabold text-black shadow-[2px_2px_0px_0px_#000] flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-full bg-[#0D6832]" />
+            <span className={`w-2 h-2 rounded-full ${profile.isActive !== false ? 'bg-[#0D6832]' : 'bg-[#D93025]'}`} />
             <span className="capitalize">{profile.role === 'freelancer' ? 'Freelancer' : 'Business'}</span>
           </div>
         </div>
       </header>
+
+      {/* Explore Visibility Toggle (Active / Inactive) */}
+      {(() => {
+        const isProfileActive = profile.isActive !== false;
+        return (
+          <div
+            className={`mb-4 p-4 border-[2.5px] border-black rounded-[22px] shadow-[4px_5px_0px_0px_#000] transition-colors ${
+              isProfileActive ? 'bg-[#E6F7ED]' : 'bg-[#F5F5F0]'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div
+                  className={`w-9 h-9 rounded-full border-2 border-black flex items-center justify-center flex-shrink-0 ${
+                    isProfileActive ? 'bg-[#0D6832] text-white' : 'bg-white text-[#6E6E6E]'
+                  }`}
+                >
+                  {isProfileActive ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
+                </div>
+                <div className="min-w-0">
+                  <div className="font-display font-[800] text-[13.5px] text-black flex items-center gap-1.5">
+                    <span>Explore Visibility:</span>
+                    <span className={isProfileActive ? 'text-[#0D6832]' : 'text-[#6E6E6E]'}>
+                      {isProfileActive ? 'Active' : 'Inactive'}
+                    </span>
+                  </div>
+                  <p className="text-[11.5px] font-semibold text-[#4A4A4A] leading-snug mt-0.5">
+                    {isProfileActive
+                      ? 'Your profile is visible in the Explore page for others.'
+                      : 'Hidden from everyone’s Explore page until you switch back to Active.'}
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 mt-3 p-1 bg-white border-2 border-black rounded-full">
+              <button
+                type="button"
+                onClick={() => onUpdateProfile({ isActive: true })}
+                className={`py-1.5 px-3 rounded-full font-display font-[800] text-[12px] transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                  isProfileActive
+                    ? 'bg-[#FFC629] text-black border-2 border-black shadow-[2px_2px_0px_0px_#000]'
+                    : 'text-[#6E6E6E] hover:text-black border-2 border-transparent'
+                }`}
+              >
+                <span className="w-2 h-2 rounded-full bg-[#0D6832]" />
+                <span>Active</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onUpdateProfile({ isActive: false })}
+                className={`py-1.5 px-3 rounded-full font-display font-[800] text-[12px] transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                  !isProfileActive
+                    ? 'bg-black text-white border-2 border-black shadow-[2px_2px_0px_0px_#000]'
+                    : 'text-[#6E6E6E] hover:text-black border-2 border-transparent'
+                }`}
+              >
+                <span className="w-2 h-2 rounded-full bg-[#D93025]" />
+                <span>Inactive</span>
+              </button>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Main Profile Card */}
       <div className="bg-white border-[3px] border-black rounded-[26px] p-6 shadow-[8px_10px_0px_0px_#000]">

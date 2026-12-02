@@ -15,6 +15,7 @@
         "bio": { "type": "string" },
         "skills": { "type": "array", "items": { "type": "string" } },
         "profileCompleted": { "type": "boolean" },
+        "isActive": { "type": "boolean" },
         "avatarInitials": { "type": "string" },
         "verified": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -37,6 +38,7 @@
         "rate": { "type": "string" },
         "unit": { "type": "string" },
         "hot": { "type": "boolean" },
+        "isActive": { "type": "boolean" },
         "proposals": { "type": "string" },
         "posted": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" }

@@ -31,6 +31,9 @@ import {
   applyAdRewardToQuota,
   saveSwipeQuotaToFirestore,
   subscribeToSwipeQuota,
+  deleteUserAccount,
+  clearUserLocalCaches,
+  subscribeToOwnProfileDeletion,
 } from './lib/firebase';
 import { initAdSenseScript } from './lib/adsense';
 import { onAuthStateChanged } from 'firebase/auth';
@@ -315,8 +318,18 @@ export default function App() {
       } catch {}
     });
 
-    return () => unsubMatches();
-  }, [currentUserId]);
+    const unsubOwnDeletion = isAdminEmail(profile.email)
+      ? () => {}
+      : subscribeToOwnProfileDeletion(currentUserId, Boolean(profile.profileCompleted), async () => {
+          clearUserLocalCaches(currentUserId, profile.email);
+          await handleLogout();
+        });
+
+    return () => {
+      unsubMatches();
+      unsubOwnDeletion();
+    };
+  }, [currentUserId, profile.profileCompleted]);
 
   // Load and sync read messages status for current user & cross-tab events
   useEffect(() => {
@@ -572,6 +585,41 @@ export default function App() {
     setCurrentScreen('auth');
   };
 
+  // Permanently Delete User Account & Scrub Account Info
+  const handleDeleteAccount = async () => {
+    const uidToDelete = auth.currentUser?.uid || currentUserId;
+    const emailToDelete = profile.email || auth.currentUser?.email || '';
+    await deleteUserAccount(uidToDelete, emailToDelete);
+    setCurrentUserId('guest-user');
+    setMatches([]);
+    setActiveChatId(null);
+    setLastReadMessageIds({});
+    setToastNotification(null);
+    setSwipeQuota(createDefaultSwipeQuota('guest-user'));
+    setAdModalState({ open: false });
+    userBaselineLoadedRef.current = null;
+    prevMatchesRef.current = [];
+    setProfile({
+      name: '',
+      role: 'freelancer',
+      roleTitle: '',
+      rateOrBudget: '',
+      bio: '',
+      skills: [],
+      email: '',
+      avatarInitials: '',
+      verified: false,
+      profileCompleted: false,
+      isActive: true,
+      stats: {
+        appliedOrPosted: 0,
+        hired: 0,
+        ratingOrResponse: '100%',
+      },
+    });
+    setCurrentScreen('auth');
+  };
+
   // Handle Profile Updates (keeps profile strictly locked to single role chosen at start)
   const handleUpdateProfile = (updated: Partial<UserProfile>) => {
     setProfile((prev) => {
@@ -694,6 +742,9 @@ export default function App() {
     setMatches((prev) => {
       const nextMatches = prev.map((m) => {
         if (m.id === matchId) {
+          if (m.partnerDeleted || m.job?.client === 'Account Deleted') {
+            return m;
+          }
           const newMsg = {
             id: newMsgId,
             senderId: currentUserId,
@@ -1056,6 +1107,7 @@ export default function App() {
                   onCurrencyChange={handleCurrencyChange}
                   onUpdateProfile={handleUpdateProfile}
                   onLogout={handleLogout}
+                  onDeleteAccount={handleDeleteAccount}
                   onOpenAdmin={() => {
                     sessionStorage.setItem('gigly_admin_session', 'true');
                     setCurrentScreen('admin');

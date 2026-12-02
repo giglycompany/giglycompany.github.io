@@ -33,6 +33,7 @@ import {
   OAuthProvider,
   signInAnonymously,
   onAuthStateChanged,
+  deleteUser,
   User,
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -576,6 +577,8 @@ export function subscribeToGigs(
   let usersList: GigItem[] = [];
   let gigsList: GigItem[] = [];
   let localList: GigItem[] = [];
+  let usersLoaded = false;
+  let activeUserIds = new Set<string>();
   let localInactiveIds = new Set<string>();
   let firestoreInactiveIds = new Set<string>();
 
@@ -603,32 +606,48 @@ export function subscribeToGigs(
       return false;
     };
 
-    const isInactive = (item: GigItem) => {
-      return (
+    const isInactiveOrDeleted = (item: GigItem) => {
+      if (
         firestoreInactiveIds.has(item.id) ||
         (item.userId ? firestoreInactiveIds.has(item.userId) : false) ||
         localInactiveIds.has(item.id) ||
         (item.userId ? localInactiveIds.has(item.userId) : false)
-      );
+      ) {
+        return true;
+      }
+      if (usersLoaded) {
+        const ownerId = item.id.startsWith('gig-user-')
+          ? item.id.replace('gig-user-', '')
+          : item.userId || item.id;
+        if (
+          ownerId &&
+          !ownerId.startsWith('job-') &&
+          !ownerId.startsWith('cand-') &&
+          !activeUserIds.has(ownerId)
+        ) {
+          return true;
+        }
+      }
+      return false;
     };
 
     // 1. Add real users who registered as target role
     usersList.forEach((item) => {
-      if (!isSelf(item) && !isInactive(item)) {
+      if (!isSelf(item) && !isInactiveOrDeleted(item)) {
         map.set(item.id, item);
       }
     });
 
     // 2. Add gigs created for this target role
     gigsList.forEach((item) => {
-      if (!isSelf(item) && !isInactive(item) && !map.has(item.id)) {
+      if (!isSelf(item) && !isInactiveOrDeleted(item) && !map.has(item.id)) {
         map.set(item.id, item);
       }
     });
 
     // 3. Add local real profiles from other accounts (useful for preview/testing)
     localList.forEach((item) => {
-      if (!isSelf(item) && !isInactive(item) && !map.has(item.id)) {
+      if (!isSelf(item) && !isInactiveOrDeleted(item) && !map.has(item.id)) {
         map.set(item.id, item);
       }
     });
@@ -672,34 +691,39 @@ export function subscribeToGigs(
   // Instant fetch from Firestore users to populate immediately
   getDocs(collection(db, 'users'))
     .then((snap) => {
-      if (!snap.empty) {
-        const list: GigItem[] = [];
-        const nextInactive = new Set<string>();
-        snap.forEach((docSnap) => {
-          const data = docSnap.data() as UserProfile;
-          const userRole = (data?.role || '').toLowerCase();
-          const docId = docSnap.id;
-          if (data && data.isActive === false) {
-            recordInactiveId(nextInactive, docId);
-            recordInactiveId(nextInactive, data.userId);
-            return;
-          }
-          if (
-            data &&
-            data.isActive !== false &&
-            userRole === targetRole &&
-            (data.name || data.roleTitle || data.profileCompleted) &&
-            docId !== currentUserId &&
-            data.userId !== currentUserId &&
-            data.email?.toLowerCase() !== currentUserEmail?.toLowerCase()
-          ) {
-            list.push(convertProfileToGigItem(data, docId));
-          }
-        });
-        firestoreInactiveIds = nextInactive;
-        usersList = list;
-        emitCombined();
+      const list: GigItem[] = [];
+      const nextInactive = new Set<string>();
+      const nextActiveUsers = new Set<string>();
+      snap.forEach((docSnap) => {
+        const data = docSnap.data() as UserProfile;
+        const userRole = (data?.role || '').toLowerCase();
+        const docId = docSnap.id;
+        nextActiveUsers.add(docId);
+        if (data?.userId) nextActiveUsers.add(data.userId);
+        if (data && data.isActive === false) {
+          recordInactiveId(nextInactive, docId);
+          recordInactiveId(nextInactive, data.userId);
+          return;
+        }
+        if (
+          data &&
+          data.isActive !== false &&
+          userRole === targetRole &&
+          (data.name || data.roleTitle || data.profileCompleted) &&
+          docId !== currentUserId &&
+          data.userId !== currentUserId &&
+          data.email?.toLowerCase() !== currentUserEmail?.toLowerCase()
+        ) {
+          list.push(convertProfileToGigItem(data, docId));
+        }
+      });
+      if (!snap.metadata.fromCache || !snap.empty) {
+        usersLoaded = true;
+        activeUserIds = nextActiveUsers;
       }
+      firestoreInactiveIds = nextInactive;
+      usersList = list;
+      emitCombined();
     })
     .catch(() => {});
 
@@ -711,10 +735,13 @@ export function subscribeToGigs(
       (snapshot) => {
         const list: GigItem[] = [];
         const nextInactive = new Set<string>();
+        const nextActiveUsers = new Set<string>();
         snapshot.forEach((docSnap) => {
           const data = docSnap.data() as UserProfile;
           const userRole = (data?.role || '').toLowerCase();
           const docId = docSnap.id;
+          nextActiveUsers.add(docId);
+          if (data?.userId) nextActiveUsers.add(data.userId);
           if (data && data.isActive === false) {
             recordInactiveId(nextInactive, docId);
             recordInactiveId(nextInactive, data.userId);
@@ -732,6 +759,10 @@ export function subscribeToGigs(
             list.push(convertProfileToGigItem(data, docId));
           }
         });
+        if (!snapshot.metadata.fromCache || !snapshot.empty) {
+          usersLoaded = true;
+          activeUserIds = nextActiveUsers;
+        }
         firestoreInactiveIds = nextInactive;
         usersList = list;
         emitCombined();
@@ -1172,33 +1203,110 @@ export async function getUserProfileFromFirestore(userId: string): Promise<UserP
   return null;
 }
 
+export function buildDeletedAccountJob(existingJob?: Partial<GigItem>): GigItem {
+  return {
+    id: existingJob?.id || 'deleted-account',
+    userId: existingJob?.userId,
+    rate: '—',
+    unit: '',
+    title: 'Account Deleted',
+    client: 'Account Deleted',
+    category: existingJob?.category || 'Others',
+    tags: [],
+    desc: 'This account has been deleted.',
+    posted: 'Deleted',
+    proposals: 'Deleted',
+    hot: false,
+    avatarBg: '#E5E7EB',
+    type: existingJob?.type || 'job',
+  };
+}
+
 /**
- * Subscribe to user-specific matches in Firestore in real-time
+ * Subscribe to user-specific matches in Firestore in real-time.
+ * Also monitors the `users` collection so if a matched user is deleted
+ * directly through Firebase Console (or via Delete Account), their info is
+ * scrubbed and shown as "Account Deleted" in Matches and Chat.
  */
 export function subscribeToUserMatches(
   userId: string,
   onUpdate: (matches: MatchRecord[]) => void
 ): () => void {
   if (!userId) return () => {};
+
+  let rawDocs: Array<{ docId: string; data: any }> = [];
+  let existingUserIds = new Set<string>();
+  let usersLoaded = false;
+  const scrubbedMatchDocIds = new Set<string>();
+
+  const emitMatches = () => {
+    const list: MatchRecord[] = rawDocs.map(({ docId, data }) => {
+      const rawPartnerId =
+        data.partnerUserId ||
+        (data.job?.userId &&
+        !String(data.job.userId).startsWith('job-') &&
+        !String(data.job.userId).startsWith('cand-')
+          ? String(data.job.userId)
+          : data.job?.id && String(data.job.id).startsWith('gig-user-')
+          ? String(data.job.id).replace('gig-user-', '')
+          : undefined);
+
+      const isDeleted =
+        Boolean(data.partnerDeleted) ||
+        data.job?.client === 'Account Deleted' ||
+        (usersLoaded && Boolean(rawPartnerId) && !existingUserIds.has(rawPartnerId!));
+
+      if (isDeleted) {
+        const scrubbedJob = buildDeletedAccountJob(data.job);
+        if (!data.partnerDeleted && !scrubbedMatchDocIds.has(docId)) {
+          scrubbedMatchDocIds.add(docId);
+          updateDoc(doc(db, 'matches', docId), {
+            partnerDeleted: true,
+            job: scrubbedJob,
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
+        }
+        return {
+          id: data.id,
+          job: scrubbedJob,
+          partnerUserId: rawPartnerId,
+          partnerDeleted: true,
+          expiresAt: data.expiresAt,
+          messages: data.messages || [],
+          matchedAt: data.matchedAt || 'Just now',
+        };
+      }
+
+      return {
+        id: data.id,
+        job: data.job,
+        partnerUserId: rawPartnerId,
+        partnerDeleted: false,
+        expiresAt: data.expiresAt,
+        messages: data.messages || [],
+        matchedAt: data.matchedAt || 'Just now',
+      };
+    });
+
+    // Sort newest matches first
+    list.sort((a, b) => b.id - a.id);
+    onUpdate(list);
+  };
+
+  let unsubMatches = () => {};
+  let unsubUsers = () => {};
+
   try {
     const q = query(collection(db, 'matches'), where('userId', '==', userId));
-    return onSnapshot(
+    unsubMatches = onSnapshot(
       q,
       (snapshot) => {
-        const list: MatchRecord[] = [];
+        const nextDocs: Array<{ docId: string; data: any }> = [];
         snapshot.forEach((docSnap) => {
-          const data = docSnap.data();
-          list.push({
-            id: data.id,
-            job: data.job,
-            expiresAt: data.expiresAt,
-            messages: data.messages || [],
-            matchedAt: data.matchedAt || 'Just now',
-          });
+          nextDocs.push({ docId: docSnap.id, data: docSnap.data() });
         });
-        // Sort newest matches first
-        list.sort((a, b) => b.id - a.id);
-        onUpdate(list);
+        rawDocs = nextDocs;
+        emitMatches();
       },
       (err) => {
         handleFirestoreError(err, OperationType.GET, 'matches');
@@ -1206,8 +1314,32 @@ export function subscribeToUserMatches(
     );
   } catch (err) {
     handleFirestoreError(err, OperationType.GET, 'matches');
-    return () => {};
   }
+
+  try {
+    unsubUsers = onSnapshot(
+      collection(db, 'users'),
+      (snapshot) => {
+        const nextIds = new Set<string>();
+        snapshot.forEach((docSnap) => {
+          nextIds.add(docSnap.id);
+          const data = docSnap.data();
+          if (data?.userId) nextIds.add(String(data.userId));
+        });
+        if (!snapshot.metadata.fromCache || !snapshot.empty) {
+          usersLoaded = true;
+          existingUserIds = nextIds;
+          emitMatches();
+        }
+      },
+      () => {}
+    );
+  } catch {}
+
+  return () => {
+    unsubMatches();
+    unsubUsers();
+  };
 }
 
 /**
@@ -1462,5 +1594,222 @@ export function subscribeToSwipeQuota(
   }
 }
 
+export function clearUserLocalCaches(userId: string, email?: string) {
+  const ids = new Set<string>();
+  if (userId && userId !== 'guest-user') ids.add(userId);
+  if (email) {
+    const key = encodeEmailKey(email);
+    ids.add(`usr_${key}`);
+    ids.add(key);
+  }
+
+  try {
+    localStorage.removeItem('gigly_active_user');
+    sessionStorage.removeItem('gigly_admin_session');
+
+    ids.forEach((id) => {
+      localStorage.removeItem(`gigly_profile_${id}`);
+      localStorage.removeItem(`gigly_matches_${id}`);
+      localStorage.removeItem(`gigly_swiped_items_${id}`);
+      localStorage.removeItem(`gigly_read_messages_${id}`);
+      localStorage.removeItem(`gigly_swipe_quota_${id}`);
+    });
+
+    // Scrub deleted user info from any cached match lists on the same browser
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith('gigly_matches_')) {
+        const raw = localStorage.getItem(k);
+        if (!raw) continue;
+        try {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) {
+            let changed = false;
+            const updated = parsed.map((m: MatchRecord) => {
+              const partnerId = m.partnerUserId || m.job?.userId;
+              if (
+                (partnerId && ids.has(partnerId)) ||
+                (m.job?.id && ids.has(m.job.id.replace('gig-user-', '')))
+              ) {
+                changed = true;
+                return {
+                  ...m,
+                  partnerDeleted: true,
+                  job: buildDeletedAccountJob(m.job),
+                };
+              }
+              return m;
+            });
+            if (changed) {
+              localStorage.setItem(k, JSON.stringify(updated));
+            }
+          }
+        } catch {}
+      }
+    }
+  } catch {}
+}
+
+/**
+ * Permanently delete a user's account info across Firestore, Auth, and local caches,
+ * and mark all partner match/chat records as "Account Deleted".
+ */
+export async function deleteUserAccount(userId: string, email?: string): Promise<void> {
+  const idSet = new Set<string>();
+  if (userId && userId !== 'guest-user') idSet.add(userId);
+  if (auth.currentUser?.uid) idSet.add(auth.currentUser.uid);
+
+  const cleanEmail = (email || auth.currentUser?.email || '').trim().toLowerCase();
+  const accountKey = cleanEmail ? encodeEmailKey(cleanEmail) : '';
+  if (accountKey) {
+    idSet.add(`usr_${accountKey}`);
+  }
+
+  const allIds = Array.from(idSet);
+
+  // 1. Delete user profile, discoverable gig card, and swipe quota docs
+  await Promise.allSettled(
+    allIds.flatMap((id) => [
+      deleteDoc(doc(db, 'users', id)),
+      deleteDoc(doc(db, 'gigs', `gig-user-${id}`)),
+      deleteDoc(doc(db, 'swipeQuotas', id)),
+    ])
+  );
+
+  // 2. Delete fallback account doc(s)
+  if (accountKey) {
+    await deleteDoc(doc(db, 'accounts', accountKey)).catch(() => {});
+  }
+  for (const id of allIds) {
+    try {
+      const accSnap = await getDocs(query(collection(db, 'accounts'), where('uid', '==', id)));
+      await Promise.allSettled(accSnap.docs.map((d) => deleteDoc(doc(db, 'accounts', d.id))));
+    } catch {}
+  }
+
+  // 3. Delete swipes made by or targeting this user
+  for (const id of allIds) {
+    try {
+      const [byUserSnap, targetSnap] = await Promise.all([
+        getDocs(query(collection(db, 'swipes'), where('userId', '==', id))),
+        getDocs(query(collection(db, 'swipes'), where('targetUserId', '==', id))),
+      ]);
+      await Promise.allSettled([
+        ...byUserSnap.docs.map((d) => deleteDoc(doc(db, 'swipes', d.id))),
+        ...targetSnap.docs.map((d) => deleteDoc(doc(db, 'swipes', d.id))),
+      ]);
+    } catch {}
+  }
+
+  // 4. Delete this user's matches and scrub partner matches so they display "Account Deleted"
+  const scrubbedMatchIds = new Set<string>();
+  for (const id of allIds) {
+    try {
+      const ownMatchesSnap = await getDocs(query(collection(db, 'matches'), where('userId', '==', id)));
+      await Promise.allSettled(ownMatchesSnap.docs.map((d) => deleteDoc(doc(db, 'matches', d.id))));
+    } catch {}
+
+    try {
+      const [partnerMatchesSnap, jobUserMatchesSnap] = await Promise.all([
+        getDocs(query(collection(db, 'matches'), where('partnerUserId', '==', id))),
+        getDocs(query(collection(db, 'matches'), where('job.userId', '==', id))),
+      ]);
+      const docsToScrub = [...partnerMatchesSnap.docs, ...jobUserMatchesSnap.docs];
+      await Promise.allSettled(
+        docsToScrub.map((d) => {
+          if (scrubbedMatchIds.has(d.id)) return Promise.resolve();
+          scrubbedMatchIds.add(d.id);
+          const data = d.data();
+          return updateDoc(doc(db, 'matches', d.id), {
+            partnerDeleted: true,
+            job: buildDeletedAccountJob(data.job),
+            updatedAt: serverTimestamp(),
+          });
+        })
+      );
+    } catch {}
+  }
+
+  // 5. Delete Firebase Auth record if available
+  if (auth.currentUser) {
+    try {
+      await deleteUser(auth.currentUser);
+    } catch (err: any) {
+      // If Firebase requires recent login, profile/account data is already deleted; sign out cleanly
+      console.warn('Firebase Auth deleteUser notice:', err?.code || err);
+    }
+  }
+
+  // 6. Sign out and wipe all local caches
+  await logoutUser();
+  clearUserLocalCaches(userId, cleanEmail);
+}
+
+/**
+ * Watches the active user's Firestore profile document so if their account is
+ * deleted directly through Firebase Console while signed in, the app logs them out cleanly.
+ */
+export function subscribeToOwnProfileDeletion(
+  userId: string,
+  profileCompleted: boolean,
+  onDeletedExternally: () => void
+): () => void {
+  if (!userId || userId === 'guest-user') return () => {};
+
+  let sawExistingProfile = false;
+  let triggered = false;
+  let verifyTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const fireDeleted = () => {
+    if (triggered) return;
+    triggered = true;
+    onDeletedExternally();
+  };
+
+  let unsub = () => {};
+  try {
+    unsub = onSnapshot(
+      doc(db, 'users', userId),
+      (snap) => {
+        const isFromCache = snap.metadata.fromCache;
+        if (snap.exists()) {
+          sawExistingProfile = true;
+          if (verifyTimer) {
+            clearTimeout(verifyTimer);
+            verifyTimer = null;
+          }
+          return;
+        }
+        if (isFromCache || triggered) return;
+
+        if (sawExistingProfile) {
+          fireDeleted();
+        } else if (profileCompleted && !verifyTimer) {
+          // Verify against server after a short grace period so in-flight onboarding saves aren't interrupted
+          verifyTimer = setTimeout(async () => {
+            verifyTimer = null;
+            if (triggered || sawExistingProfile) return;
+            try {
+              const fresh = await getDocFromServer(doc(db, 'users', userId));
+              if (!fresh.exists()) {
+                fireDeleted();
+              }
+            } catch {}
+          }, 3000);
+        }
+      },
+      () => {}
+    );
+  } catch {
+    return () => {};
+  }
+
+  return () => {
+    if (verifyTimer) clearTimeout(verifyTimer);
+    unsub();
+  };
+}
+
 export default app;
+
 

@@ -66,6 +66,7 @@
         "id": { "type": "number" },
         "userId": { "type": "string" },
         "partnerUserId": { "type": "string" },
+        "partnerDeleted": { "type": "boolean" },
         "job": { "type": "object" },
         "expiresAt": { "type": "number" },
         "messages": { "type": "array" },

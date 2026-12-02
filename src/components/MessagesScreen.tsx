@@ -14,6 +14,7 @@ import {
   ExternalLink,
   MessageSquare,
   Lock,
+  UserX,
 } from 'lucide-react';
 import { formatWithCurrency } from '../lib/currency';
 import {
@@ -76,7 +77,12 @@ export function MessagesScreen({
 
   // 1. Detailed Chat View
   if (activeMatch) {
-    const isExpiredMatch = (!activeMatch.messages || activeMatch.messages.length === 0) && activeMatch.expiresAt <= Date.now();
+    const isDeletedMatch =
+      Boolean(activeMatch.partnerDeleted) || activeMatch.job.client === 'Account Deleted';
+    const isExpiredMatch =
+      !isDeletedMatch &&
+      (!activeMatch.messages || activeMatch.messages.length === 0) &&
+      activeMatch.expiresAt <= Date.now();
 
     if (isExpiredMatch) {
       return (
@@ -102,7 +108,7 @@ export function MessagesScreen({
 
     return (
       <div className="w-full h-[calc(100dvh-130px)] min-h-[460px] flex flex-col justify-between relative">
-        {/* Header - Clickable to view profile */}
+        {/* Header - Clickable to view profile (disabled if account deleted) */}
         <div className="flex items-center gap-2.5 pb-3 border-b-2 border-dashed border-black/15">
           <button
             onClick={() => onSelectChat(null)}
@@ -112,34 +118,58 @@ export function MessagesScreen({
             <ArrowLeft className="w-4 h-4 text-black" />
           </button>
 
-          {/* Clickable user profile trigger */}
+          {/* User profile trigger */}
           <button
             id="chat-profile-trigger"
-            onClick={() => setViewingProfile(activeMatch.job)}
-            className="flex-1 flex items-center gap-2.5 min-w-0 p-1.5 rounded-2xl hover:bg-[#FFF9E6] transition-colors border-2 border-transparent hover:border-black text-left group cursor-pointer"
-            title="Click to view full profile"
+            type="button"
+            disabled={isDeletedMatch}
+            onClick={() => {
+              if (!isDeletedMatch) setViewingProfile(activeMatch.job);
+            }}
+            className={`flex-1 flex items-center gap-2.5 min-w-0 p-1.5 rounded-2xl transition-colors border-2 border-transparent text-left group ${
+              isDeletedMatch
+                ? 'cursor-default'
+                : 'hover:bg-[#FFF9E6] hover:border-black cursor-pointer'
+            }`}
+            title={isDeletedMatch ? 'Account Deleted' : 'Click to view full profile'}
           >
-            <div className="w-10 h-10 rounded-full bg-[#FFC629] border-2 border-black flex items-center justify-center font-display font-[800] text-[13px] text-black shadow-[1.5px_1.5px_0px_0px_#000] flex-shrink-0 group-hover:scale-105 transition-transform">
-              {getInitials(activeMatch.job.client)}
+            <div
+              className={`w-10 h-10 rounded-full border-2 flex items-center justify-center font-display font-[800] text-[13px] flex-shrink-0 ${
+                isDeletedMatch
+                  ? 'bg-gray-200 border-gray-400 text-gray-500'
+                  : 'bg-[#FFC629] border-black text-black shadow-[1.5px_1.5px_0px_0px_#000] group-hover:scale-105 transition-transform'
+              }`}
+            >
+              {isDeletedMatch ? (
+                <UserX className="w-4 h-4 text-gray-500" />
+              ) : (
+                getInitials(activeMatch.job.client)
+              )}
             </div>
             <div className="flex-1 min-w-0">
               <div className="flex items-center gap-1.5">
-                <h4 className="font-display font-bold text-[14.5px] text-black truncate group-hover:underline">
-                  {activeMatch.job.client}
+                <h4
+                  className={`font-display font-bold text-[14.5px] truncate ${
+                    isDeletedMatch ? 'text-gray-600' : 'text-black group-hover:underline'
+                  }`}
+                >
+                  {isDeletedMatch ? 'Account Deleted' : activeMatch.job.client}
                 </h4>
-                <span className="text-[10px] font-extrabold uppercase px-1.5 py-0.2 bg-black text-[#FFC629] rounded flex items-center gap-0.5">
-                  <span>Profile</span>
-                  <ExternalLink className="w-2.5 h-2.5" />
-                </span>
+                {!isDeletedMatch && (
+                  <span className="text-[10px] font-extrabold uppercase px-1.5 py-0.2 bg-black text-[#FFC629] rounded flex items-center gap-0.5">
+                    <span>Profile</span>
+                    <ExternalLink className="w-2.5 h-2.5" />
+                  </span>
+                )}
               </div>
               <p className="text-[11px] font-semibold text-[#6E6E6E] truncate">
-                {activeMatch.job.title}
+                {isDeletedMatch ? 'This account is no longer on Gigly' : activeMatch.job.title}
               </p>
             </div>
           </button>
 
           {/* Optional Test Reply Button to test incoming notifications */}
-          {onSimulateIncomingText && (
+          {!isDeletedMatch && onSimulateIncomingText && (
             <button
               type="button"
               onClick={() => onSimulateIncomingText(activeMatch.id)}
@@ -156,15 +186,27 @@ export function MessagesScreen({
         <div className="flex-1 custom-scrollbar-y py-3 space-y-2.5 pr-1.5">
           {activeMatch.messages.length === 0 ? (
             <div className="p-4 rounded-2xl bg-white border-[2px] border-black text-center shadow-[3px_3px_0px_0px_#000] my-4">
-              <Sparkles className="w-6 h-6 text-[#FFC629] fill-[#FFC629] mx-auto mb-1.5" />
-              <p className="text-[12.5px] font-bold text-black">
-                You matched with {activeMatch.job.client}!
-              </p>
-              <p className="text-[11.5px] text-[#6E6E6E] mt-0.5">
-                {role === 'business'
-                  ? 'Reach out to discuss your project scope or tap a suggested message below.'
-                  : 'Send your proposal or tap one of the suggested icebreakers below.'}
-              </p>
+              {isDeletedMatch ? (
+                <>
+                  <UserX className="w-6 h-6 text-gray-500 mx-auto mb-1.5" />
+                  <p className="text-[13px] font-bold text-black">Account Deleted</p>
+                  <p className="text-[11.5px] text-[#6E6E6E] mt-0.5">
+                    This account has been deleted and can no longer receive messages.
+                  </p>
+                </>
+              ) : (
+                <>
+                  <Sparkles className="w-6 h-6 text-[#FFC629] fill-[#FFC629] mx-auto mb-1.5" />
+                  <p className="text-[12.5px] font-bold text-black">
+                    You matched with {activeMatch.job.client}!
+                  </p>
+                  <p className="text-[11.5px] text-[#6E6E6E] mt-0.5">
+                    {role === 'business'
+                      ? 'Reach out to discuss your project scope or tap a suggested message below.'
+                      : 'Send your proposal or tap one of the suggested icebreakers below.'}
+                  </p>
+                </>
+              )}
             </div>
           ) : (
             activeMatch.messages.map((msg) => {
@@ -198,7 +240,7 @@ export function MessagesScreen({
         </div>
 
         {/* Role-Specific Suggested Chips */}
-        {activeMatch.messages.length === 0 && (
+        {!isDeletedMatch && activeMatch.messages.length === 0 && (
           <div className="flex flex-wrap gap-1.5 mb-2.5">
             {suggestions.map((sug) => (
               <button
@@ -212,33 +254,42 @@ export function MessagesScreen({
           </div>
         )}
 
-        {/* Input Bar */}
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            handleSend();
-          }}
-          className="flex items-center gap-2 pt-2"
-        >
-          <input
-            type="text"
-            value={inputText}
-            onChange={(e) => setInputText(e.target.value)}
-            placeholder={
-              role === 'business'
-                ? 'Type message, project inquiry, or invite...'
-                : 'Type a message or proposal...'
-            }
-            className="flex-1 px-4 py-2.5 bg-white border-[2.5px] border-black rounded-full text-[13.5px] font-medium focus:outline-none focus:ring-2 focus:ring-[#FFC629]"
-          />
-          <button
-            type="submit"
-            disabled={!inputText.trim()}
-            className="w-11 h-11 rounded-full bg-black text-[#FFC629] border-[2px] border-black flex items-center justify-center cursor-pointer shadow-[2px_3px_0px_0px_#000] disabled:opacity-40 hover:translate-y-[-1px] active:translate-y-[1px]"
+        {/* Input Bar or Account Deleted Banner */}
+        {isDeletedMatch ? (
+          <div className="p-3 bg-[#FFEBEA] border-[2px] border-[#D93025]/40 rounded-2xl flex items-center justify-center gap-2 text-center mt-2">
+            <UserX className="w-4 h-4 text-[#B42318] flex-shrink-0" />
+            <span className="text-[12.5px] font-bold text-[#B42318]">
+              Account Deleted — You can no longer message this user.
+            </span>
+          </div>
+        ) : (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleSend();
+            }}
+            className="flex items-center gap-2 pt-2"
           >
-            <Send className="w-4 h-4 stroke-[2.5]" />
-          </button>
-        </form>
+            <input
+              type="text"
+              value={inputText}
+              onChange={(e) => setInputText(e.target.value)}
+              placeholder={
+                role === 'business'
+                  ? 'Type message, project inquiry, or invite...'
+                  : 'Type a message or proposal...'
+              }
+              className="flex-1 px-4 py-2.5 bg-white border-[2.5px] border-black rounded-full text-[13.5px] font-medium focus:outline-none focus:ring-2 focus:ring-[#FFC629]"
+            />
+            <button
+              type="submit"
+              disabled={!inputText.trim()}
+              className="w-11 h-11 rounded-full bg-black text-[#FFC629] border-[2px] border-black flex items-center justify-center cursor-pointer shadow-[2px_3px_0px_0px_#000] disabled:opacity-40 hover:translate-y-[-1px] active:translate-y-[1px]"
+            >
+              <Send className="w-4 h-4 stroke-[2.5]" />
+            </button>
+          </form>
+        )}
 
         {/* POPUP MODAL: CONTACT PROFILE */}
         <AnimatePresence>
@@ -435,15 +486,18 @@ export function MessagesScreen({
         <div className="flex flex-col gap-3">
           {sortedMatches.map((m) => {
             const hasResponded = m.messages && m.messages.length > 0;
-            const isWindowClosed = !hasResponded && m.expiresAt <= Date.now();
+            const isDeleted = Boolean(m.partnerDeleted) || m.job.client === 'Account Deleted';
+            const isWindowClosed = !isDeleted && !hasResponded && m.expiresAt <= Date.now();
             const lastMessage = m.messages[m.messages.length - 1];
             const isLastFromMe = lastMessage
               ? (lastMessage.senderId ? lastMessage.senderId === currentUserId : lastMessage.from === 'me')
               : false;
             const unreadCount = unreadCountByMatch?.[m.id] || 0;
-            const hasUnread = unreadCount > 0;
+            const hasUnread = !isDeleted && unreadCount > 0;
 
-            const preview = isWindowClosed
+            const preview = isDeleted
+              ? 'Account Deleted'
+              : isWindowClosed
               ? 'Pitch window closed (24h expired)'
               : lastMessage
               ? `${isLastFromMe ? 'You: ' : ''}${lastMessage.text}`
@@ -457,7 +511,9 @@ export function MessagesScreen({
                 whileTap={!isWindowClosed ? { scale: 0.99 } : undefined}
                 onClick={() => !isWindowClosed && onSelectChat(m.id)}
                 className={`flex items-center gap-3.5 border-[2.5px] rounded-[20px] p-3.5 text-left transition-all select-none relative ${
-                  isWindowClosed
+                  isDeleted
+                    ? 'bg-[#F8F8F6] border-black/25 opacity-85 cursor-pointer shadow-none hover:bg-[#F2F2EE]'
+                    : isWindowClosed
                     ? 'bg-gray-100 border-gray-300 opacity-60 cursor-not-allowed shadow-none'
                     : hasUnread
                     ? 'bg-[#FFFDF0] border-black shadow-[5px_6px_0px_0px_#000] ring-[2.5px] ring-[#FFC629]'
@@ -467,14 +523,16 @@ export function MessagesScreen({
                 <div className="relative flex-shrink-0">
                   <div
                     className={`w-12 h-12 rounded-full border-[2.5px] flex items-center justify-center font-display font-[800] text-[14px] flex-shrink-0 ${
-                      isWindowClosed
-                        ? 'bg-gray-200 border-gray-400 text-gray-400'
+                      isDeleted || isWindowClosed
+                        ? 'bg-gray-200 border-gray-400 text-gray-500'
                         : hasUnread
                         ? 'bg-[#FFC629] border-black text-black shadow-[1.5px_1.5px_0px_0px_#000]'
                         : 'bg-[#FFC629] border-black text-black'
                     }`}
                   >
-                    {isWindowClosed ? (
+                    {isDeleted ? (
+                      <UserX className="w-5 h-5 text-gray-500" />
+                    ) : isWindowClosed ? (
                       <Lock className="w-5 h-5 text-gray-400" />
                     ) : (
                       getInitials(m.job.client)
@@ -489,12 +547,16 @@ export function MessagesScreen({
                   <div className="flex items-center justify-between gap-1.5">
                     <h4
                       className={`font-display font-bold text-[14.5px] truncate ${
-                        isWindowClosed ? 'text-gray-500' : 'text-black'
+                        isDeleted || isWindowClosed ? 'text-gray-600' : 'text-black'
                       }`}
                     >
-                      {m.job.client}
+                      {isDeleted ? 'Account Deleted' : m.job.client}
                     </h4>
-                    {isWindowClosed ? (
+                    {isDeleted ? (
+                      <span className="px-2 py-0.5 rounded-full bg-[#FFEBEA] text-[#B42318] text-[10px] font-extrabold border border-[#D93025]/35">
+                        Deleted
+                      </span>
+                    ) : isWindowClosed ? (
                       <span className="px-2 py-0.5 rounded-full bg-gray-200 text-gray-500 text-[10px] font-extrabold border border-gray-300">
                         Closed
                       </span>
@@ -510,7 +572,9 @@ export function MessagesScreen({
                   <div className="flex items-center justify-between mt-0.5 gap-2">
                     <p
                       className={`text-[12px] truncate flex-1 ${
-                        isWindowClosed
+                        isDeleted
+                          ? 'text-[#B42318] font-semibold'
+                          : isWindowClosed
                           ? 'text-gray-400 italic'
                           : hasUnread
                           ? 'font-bold text-black'
@@ -522,7 +586,7 @@ export function MessagesScreen({
                       ) : null}
                       {preview}
                     </p>
-                    {lastMessage?.timestamp && !isWindowClosed && (
+                    {lastMessage?.timestamp && !isWindowClosed && !isDeleted && (
                       <span
                         className={`text-[10px] font-bold flex-shrink-0 ${
                           hasUnread ? 'text-black font-extrabold' : 'text-[#8E8E8E]'

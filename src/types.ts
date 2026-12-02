@@ -58,6 +58,7 @@ export interface MatchRecord {
   id: number;
   job: GigItem;
   partnerUserId?: string;
+  partnerDeleted?: boolean;
   expiresAt: number; // timestamp ms
   messages: ChatMessage[];
   matchedAt: string;

@@ -11,6 +11,7 @@ import {
   Briefcase,
   ArrowRight,
   ShieldCheck,
+  UserX,
 } from 'lucide-react';
 import { formatWithCurrency } from '../lib/currency';
 
@@ -102,8 +103,10 @@ export function MatchesScreen({
         <div className="flex flex-col gap-3">
           {matches.map((m) => {
             const hasResponded = m.messages && m.messages.length > 0;
+            const isDeleted = Boolean(m.partnerDeleted) || m.job.client === 'Account Deleted';
             const diff = m.expiresAt - currentTime;
-            const isWindowClosed = !hasResponded && diff <= 0;
+            const isWindowClosed = !isDeleted && !hasResponded && diff <= 0;
+            const isLockedCard = isWindowClosed || (isDeleted && !hasResponded);
             const timer = formatRemaining(m.expiresAt, currentTime);
 
             return (
@@ -112,50 +115,58 @@ export function MatchesScreen({
                 initial={{ opacity: 0, y: 8 }}
                 animate={{ opacity: 1, y: 0 }}
                 className={`flex items-center gap-3.5 border-[2.5px] rounded-[20px] p-3.5 transition-all select-none ${
-                  isWindowClosed
+                  isDeleted
+                    ? 'bg-[#F8F8F6] border-black/25 opacity-85 shadow-none'
+                    : isWindowClosed
                     ? 'bg-[#F6F6F6] border-black/20 opacity-60 cursor-not-allowed shadow-none'
                     : 'bg-white border-black shadow-[4px_5px_0px_0px_#000]'
                 }`}
               >
-                {/* Avatar - clickable ONLY when pitch window is open / active */}
+                {/* Avatar - clickable ONLY when active & not deleted */}
                 <button
                   type="button"
-                  disabled={isWindowClosed}
+                  disabled={isWindowClosed || isDeleted}
                   onClick={() => {
-                    if (!isWindowClosed) {
+                    if (!isWindowClosed && !isDeleted) {
                       setViewingProfile({ job: m.job, matchId: m.id });
                     }
                   }}
                   title={
-                    isWindowClosed
+                    isDeleted
+                      ? 'Account Deleted'
+                      : isWindowClosed
                       ? 'Pitch window closed — profile is locked'
                       : 'View profile details'
                   }
                   className={`w-12 h-12 rounded-full border-[2.5px] flex items-center justify-center font-display font-[800] text-[14px] flex-shrink-0 transition-transform ${
-                    isWindowClosed
-                      ? 'bg-gray-200 border-gray-400 text-gray-400 cursor-not-allowed'
+                    isDeleted || isWindowClosed
+                      ? 'bg-gray-200 border-gray-400 text-gray-500 cursor-not-allowed'
                       : 'bg-[#FFC629] border-black text-black shadow-[1px_1px_0px_0px_#000] cursor-pointer hover:scale-105 active:scale-95'
                   }`}
                 >
-                  {isWindowClosed ? (
+                  {isDeleted ? (
+                    <UserX className="w-5 h-5 text-gray-500" />
+                  ) : isWindowClosed ? (
                     <Lock className="w-5 h-5 text-gray-400" />
                   ) : (
                     getInitials(m.job.client)
                   )}
                 </button>
 
-                {/* Profile Info - clickable ONLY when pitch window is open / active */}
+                {/* Profile Info */}
                 <div
                   onClick={() => {
-                    if (!isWindowClosed) {
+                    if (!isWindowClosed && !isDeleted) {
                       setViewingProfile({ job: m.job, matchId: m.id });
                     }
                   }}
                   className={`flex-1 min-w-0 ${
-                    isWindowClosed ? 'cursor-not-allowed' : 'cursor-pointer'
+                    isWindowClosed || isDeleted ? 'cursor-default' : 'cursor-pointer'
                   }`}
                   title={
-                    isWindowClosed
+                    isDeleted
+                      ? 'Account Deleted'
+                      : isWindowClosed
                       ? 'Pitch window closed — profile is locked'
                       : 'Click to view profile'
                   }
@@ -163,23 +174,30 @@ export function MatchesScreen({
                   <div className="flex items-center gap-1.5">
                     <h4
                       className={`font-display font-bold text-[14px] truncate ${
-                        isWindowClosed ? 'text-gray-500' : 'text-black'
+                        isDeleted || isWindowClosed ? 'text-gray-600' : 'text-black'
                       }`}
                     >
-                      {m.job.title}
+                      {isDeleted ? 'Account Deleted' : m.job.title}
                     </h4>
                   </div>
 
                   <div
                     className={`text-[11.5px] font-semibold truncate ${
-                      isWindowClosed ? 'text-gray-400' : 'text-[#6E6E6E]'
+                      isDeleted || isWindowClosed ? 'text-gray-400' : 'text-[#6E6E6E]'
                     }`}
                   >
-                    {m.job.client} • {formatWithCurrency(m.job.rate, currency)} {m.job.unit}
+                    {isDeleted
+                      ? 'Account Deleted • No longer on Gigly'
+                      : `${m.job.client} • ${formatWithCurrency(m.job.rate, currency)} ${m.job.unit}`}
                   </div>
 
                   {/* Status Pills */}
-                  {hasResponded ? (
+                  {isDeleted ? (
+                    <div className="inline-flex items-center gap-1 px-2.5 py-0.5 mt-1.5 rounded-full bg-[#FFEBEA] border-[1.5px] border-[#D93025]/40 text-[10px] font-extrabold text-[#B42318]">
+                      <UserX className="w-2.5 h-2.5 stroke-[2.5]" />
+                      <span>Account Deleted</span>
+                    </div>
+                  ) : hasResponded ? (
                     <div className="inline-flex items-center gap-1 px-2.5 py-0.5 mt-1.5 rounded-full bg-[#E6F9EE] border-[1.5px] border-[#0D6832] text-[10px] font-extrabold text-[#0D6832]">
                       <span>✓ Connected ({m.messages.length} msg{m.messages.length > 1 ? 's' : ''})</span>
                     </div>
@@ -197,22 +215,32 @@ export function MatchesScreen({
                 </div>
 
                 {/* Action / Pitch Button */}
-                {isWindowClosed ? (
+                {isLockedCard ? (
                   <button
                     type="button"
                     disabled
-                    title="Pitch window closed — 24-hour response period ended"
+                    title={
+                      isDeleted
+                        ? 'Account Deleted'
+                        : 'Pitch window closed — 24-hour response period ended'
+                    }
                     className="py-2 px-3.5 font-display font-bold text-[12px] rounded-full border border-gray-300 bg-gray-200 text-gray-400 cursor-not-allowed flex-shrink-0 flex items-center gap-1.5 opacity-80"
                   >
-                    <Lock className="w-3.5 h-3.5 text-gray-400" />
-                    <span>Closed</span>
+                    {isDeleted ? (
+                      <UserX className="w-3.5 h-3.5 text-gray-400" />
+                    ) : (
+                      <Lock className="w-3.5 h-3.5 text-gray-400" />
+                    )}
+                    <span>{isDeleted ? 'Deleted' : 'Closed'}</span>
                   </button>
                 ) : (
                   <button
                     type="button"
                     onClick={() => onOpenChat(m.id)}
                     className={`py-2 px-3.5 font-display font-bold text-[12px] rounded-full border border-black cursor-pointer shadow-[2px_2px_0px_0px_#000] hover:translate-y-[-1px] active:translate-y-[1px] flex-shrink-0 flex items-center gap-1.5 ${
-                      hasResponded
+                      isDeleted
+                        ? 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+                        : hasResponded
                         ? 'bg-white text-black hover:bg-[#FFF9E6]'
                         : 'bg-black text-[#FFC629]'
                     }`}

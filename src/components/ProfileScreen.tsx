@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import { motion } from 'motion/react';
+import { motion, AnimatePresence } from 'motion/react';
 import { UserProfile, isAdminEmail } from '../types';
-import { Check, Edit3, ShieldCheck, Star, LogOut, Mail, Tag, Shield, Eye, EyeOff } from 'lucide-react';
+import { Check, Edit3, ShieldCheck, Star, LogOut, Mail, Tag, Shield, Eye, EyeOff, Trash2, AlertTriangle, X } from 'lucide-react';
 import { CurrencyDropdown } from './CurrencyDropdown';
 import { CurrencyInfo, formatWithCurrency, updateInputWithCurrency } from '../lib/currency';
 
@@ -10,6 +10,7 @@ interface ProfileScreenProps {
   currentCurrency?: string;
   onUpdateProfile: (updated: Partial<UserProfile>) => void;
   onLogout?: () => void;
+  onDeleteAccount?: () => Promise<void> | void;
   onOpenAdmin?: () => void;
   onCurrencyChange?: (curr: CurrencyInfo) => void;
 }
@@ -19,10 +20,14 @@ export function ProfileScreen({
   currentCurrency = '$',
   onUpdateProfile,
   onLogout,
+  onDeleteAccount,
   onOpenAdmin,
   onCurrencyChange,
 }: ProfileScreenProps) {
   const [isEditing, setIsEditing] = useState(false);
+  const [showDeleteModal, setShowDeleteModal] = useState(false);
+  const [isDeletingAccount, setIsDeletingAccount] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [selectedCurrency, setSelectedCurrency] = useState<string>(() => {
     try {
       return localStorage.getItem('gigly_currency') || currentCurrency || '$';
@@ -403,6 +408,110 @@ export function ProfileScreen({
           </button>
         )}
       </div>
+
+      {/* Delete Account Option */}
+      {onDeleteAccount && (
+        <div className="mt-4 p-4 bg-[#FFF5F5] border-[2.5px] border-black rounded-[20px] shadow-[3px_4px_0px_0px_#000] flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="font-display font-[800] text-[13.5px] text-black">Delete Account</div>
+            <div className="text-[11px] font-semibold text-[#6E6E6E]">
+              Permanently remove your profile, gigs, and personal info.
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setDeleteError(null);
+              setShowDeleteModal(true);
+            }}
+            className="py-2 px-3.5 bg-[#D93025] text-white border-[2px] border-black rounded-full font-display font-[800] text-[11.5px] shadow-[2px_2px_0px_0px_#000] hover:bg-[#B42318] transition-colors cursor-pointer flex items-center gap-1.5 flex-shrink-0"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            <span>Delete</span>
+          </button>
+        </div>
+      )}
+
+      {/* Delete Account Confirmation Modal */}
+      <AnimatePresence>
+        {showDeleteModal && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+            onClick={() => {
+              if (!isDeletingAccount) setShowDeleteModal(false);
+            }}
+          >
+            <motion.div
+              initial={{ scale: 0.92, y: 16 }}
+              animate={{ scale: 1, y: 0 }}
+              exit={{ scale: 0.92, y: 16 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm bg-[#FFFCF5] border-[3px] border-black rounded-[26px] p-6 shadow-[7px_9px_0px_0px_#000] relative"
+            >
+              <button
+                type="button"
+                disabled={isDeletingAccount}
+                onClick={() => setShowDeleteModal(false)}
+                className="absolute top-4 right-4 w-8 h-8 rounded-full bg-white border-2 border-black flex items-center justify-center shadow-[1.5px_1.5px_0px_0px_#000] cursor-pointer disabled:opacity-50"
+              >
+                <X className="w-4 h-4 text-black" />
+              </button>
+
+              <div className="w-12 h-12 rounded-full bg-[#FFEBEA] border-2 border-black flex items-center justify-center mb-3 shadow-[2px_2px_0px_0px_#000]">
+                <AlertTriangle className="w-6 h-6 text-[#D93025]" />
+              </div>
+
+              <h3 className="font-display font-[800] text-[20px] text-black mb-1.5">
+                Delete your account?
+              </h3>
+              <p className="text-[13px] font-medium text-[#4A4A4A] leading-relaxed mb-4">
+                This will permanently delete your profile and account information from Gigly. Any matches or chats you had with other users will show as{' '}
+                <strong className="text-black">&ldquo;Account Deleted&rdquo;</strong>.
+              </p>
+
+              {deleteError && (
+                <div className="mb-3 p-2.5 rounded-xl bg-[#FFEBEA] border border-[#D93025] text-[12px] font-bold text-[#B42318]">
+                  {deleteError}
+                </div>
+              )}
+
+              <div className="flex gap-2.5">
+                <button
+                  type="button"
+                  disabled={isDeletingAccount}
+                  onClick={() => setShowDeleteModal(false)}
+                  className="flex-1 py-2.5 bg-white text-black font-display font-bold text-[13px] rounded-full border-[2px] border-black cursor-pointer shadow-[2px_2px_0px_0px_#000] disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={isDeletingAccount}
+                  onClick={async () => {
+                    if (!onDeleteAccount) return;
+                    setIsDeletingAccount(true);
+                    setDeleteError(null);
+                    try {
+                      await onDeleteAccount();
+                      setShowDeleteModal(false);
+                    } catch (err: any) {
+                      setDeleteError(err?.message || 'Failed to delete account. Please try again.');
+                      setIsDeletingAccount(false);
+                    }
+                  }}
+                  className="flex-1 py-2.5 bg-[#D93025] text-white font-display font-[800] text-[13px] rounded-full border-[2px] border-black cursor-pointer shadow-[2px_2px_0px_0px_#000] hover:bg-[#B42318] disabled:opacity-60 flex items-center justify-center gap-1.5"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{isDeletingAccount ? 'Deleting...' : 'Delete forever'}</span>
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

@@ -37,6 +37,8 @@ import {
   recordPlatformVisit,
   ensureDailyMidnightAdminSnapshot,
   getMsUntilNextMidnight,
+  isSessionExpired,
+  saveActiveUserSession,
 } from './lib/firebase';
 import { initAdSenseScript } from './lib/adsense';
 import { onAuthStateChanged } from 'firebase/auth';
@@ -83,11 +85,115 @@ function playNotificationChime() {
   } catch {}
 }
 
+function createEmptyProfile(): UserProfile {
+  return {
+    name: '',
+    role: 'freelancer',
+    roleTitle: '',
+    rateOrBudget: '',
+    bio: '',
+    skills: [],
+    email: '',
+    avatarInitials: '',
+    verified: false,
+    profileCompleted: false,
+    isActive: true,
+    stats: {
+      appliedOrPosted: 0,
+      hired: 0,
+      ratingOrResponse: '100%',
+    },
+  };
+}
+
+function getInitialBootState(): {
+  screen: AppScreen;
+  role: 'freelancer' | 'business';
+  userId: string;
+  expiredNotice: string | null;
+  profile: UserProfile;
+} {
+  const empty = createEmptyProfile();
+  if (isSessionExpired()) {
+    return {
+      screen: 'auth',
+      role: 'freelancer',
+      userId: 'guest-user',
+      expiredNotice: 'Your 2-hour session has expired. Please log in again.',
+      profile: empty,
+    };
+  }
+
+  const activeSession = getActiveUserSession();
+  if (activeSession && activeSession.uid) {
+    if (isAdminEmail(activeSession.email)) {
+      return {
+        screen: 'admin',
+        role: 'freelancer',
+        userId: activeSession.uid,
+        expiredNotice: null,
+        profile: {
+          ...empty,
+          email: activeSession.email,
+          name: activeSession.displayName || 'Gigly Admin',
+          userId: activeSession.uid,
+          profileCompleted: true,
+        },
+      };
+    }
+
+    try {
+      const cached = localStorage.getItem(`gigly_profile_${activeSession.uid}`);
+      if (cached) {
+        const parsed = JSON.parse(cached) as UserProfile;
+        if (parsed && parsed.profileCompleted) {
+          return {
+            screen: 'explore',
+            role: parsed.role || 'freelancer',
+            userId: activeSession.uid,
+            expiredNotice: null,
+            profile: parsed,
+          };
+        }
+      }
+    } catch {}
+
+    return {
+      screen: 'onboarding',
+      role: 'freelancer',
+      userId: activeSession.uid,
+      expiredNotice: null,
+      profile: {
+        ...empty,
+        email: activeSession.email || '',
+        name:
+          activeSession.displayName ||
+          (activeSession.email ? activeSession.email.split('@')[0] : ''),
+        userId: activeSession.uid,
+        profileCompleted: false,
+      },
+    };
+  }
+
+  return {
+    screen: 'startup',
+    role: 'freelancer',
+    userId: 'guest-user',
+    expiredNotice: null,
+    profile: empty,
+  };
+}
+
 export default function App() {
-  // App Navigation State
-  const [currentScreen, setCurrentScreen] = useState<AppScreen>('startup');
-  const [userRole, setUserRole] = useState<'freelancer' | 'business'>('freelancer');
-  const [currentUserId, setCurrentUserId] = useState<string>('guest-user');
+  const initialBoot = useMemo(() => getInitialBootState(), []);
+
+  // App Navigation State (keeps user logged in across refreshes within 2h, forces re-login after 2h)
+  const [currentScreen, setCurrentScreen] = useState<AppScreen>(initialBoot.screen);
+  const [userRole, setUserRole] = useState<'freelancer' | 'business'>(initialBoot.role);
+  const [currentUserId, setCurrentUserId] = useState<string>(initialBoot.userId);
+  const [sessionExpiredNotice, setSessionExpiredNotice] = useState<string | null>(
+    initialBoot.expiredNotice
+  );
 
   // Deck Items State (STRICTLY EMPTY for logged in users - NO fake/mock profiles)
   const [jobs, setJobs] = useState<GigItem[]>([]);
@@ -150,38 +256,7 @@ export default function App() {
   };
 
   // User Profile State: clean unauthenticated default (NO assumption of user or email prior to login)
-  const [profile, setProfile] = useState<UserProfile>(() => {
-    const activeSession = getActiveUserSession();
-    if (activeSession && activeSession.uid) {
-      try {
-        const cached = localStorage.getItem(`gigly_profile_${activeSession.uid}`);
-        if (cached) {
-          const parsed = JSON.parse(cached);
-          if (parsed && parsed.profileCompleted) {
-            return parsed;
-          }
-        }
-      } catch {}
-    }
-    return {
-      name: '',
-      role: 'freelancer',
-      roleTitle: '',
-      rateOrBudget: '',
-      bio: '',
-      skills: [],
-      email: '',
-      avatarInitials: '',
-      verified: false,
-      profileCompleted: false,
-      isActive: true,
-      stats: {
-        appliedOrPosted: 0,
-        hired: 0,
-        ratingOrResponse: '100%',
-      },
-    };
-  });
+  const [profile, setProfile] = useState<UserProfile>(initialBoot.profile);
 
   // Seed Firestore & Listen to Auth state and local sessions on initial load
   useEffect(() => {
@@ -190,54 +265,93 @@ export default function App() {
     recordPlatformVisit();
     ensureDailyMidnightAdminSnapshot();
 
-    // 1. Check local session first for instant resume
-    const localSession = getActiveUserSession();
-    if (localSession && localSession.uid) {
-      // Direct admin session directly to admin portal
-      if (isAdminEmail(localSession.email)) {
-        sessionStorage.setItem('gigly_admin_session', 'true');
-        setCurrentUserId(localSession.uid);
-        setProfile((prev) => ({
-          ...prev,
-          email: localSession.email,
-          name: localSession.displayName || 'Gigly Admin',
-          userId: localSession.uid,
-          profileCompleted: true,
-        }));
-        setCurrentScreen('admin');
-        return;
-      }
-
-      setCurrentUserId(localSession.uid);
-      const cached = localStorage.getItem(`gigly_profile_${localSession.uid}`);
-      if (cached) {
-        try {
-          const parsed = JSON.parse(cached);
-          if (parsed && parsed.profileCompleted) {
-            setProfile(parsed);
-            setUserRole(parsed.role || 'freelancer');
-            setCurrentScreen((prev) => (['auth', 'onboarding'].includes(prev) ? 'explore' : prev));
+    // 1. Enforce 2-hour session timeout on load/refresh before restoring anything
+    if (isSessionExpired()) {
+      logoutUser();
+      setCurrentUserId('guest-user');
+      setMatches([]);
+      setProfile(createEmptyProfile());
+      setSessionExpiredNotice('Your 2-hour session has expired. Please log in again.');
+      setCurrentScreen('auth');
+    } else {
+      // 2. Check local session for instant resume across refreshes within the 2-hour window
+      const localSession = getActiveUserSession();
+      if (localSession && localSession.uid) {
+        if (isAdminEmail(localSession.email)) {
+          try {
+            sessionStorage.setItem('gigly_admin_session', 'true');
+          } catch {}
+          setCurrentUserId(localSession.uid);
+          setProfile((prev) => ({
+            ...prev,
+            email: localSession.email,
+            name: localSession.displayName || 'Gigly Admin',
+            userId: localSession.uid,
+            profileCompleted: true,
+          }));
+          setCurrentScreen('admin');
+        } else {
+          setCurrentUserId(localSession.uid);
+          const cached = localStorage.getItem(`gigly_profile_${localSession.uid}`);
+          if (cached) {
+            try {
+              const parsed = JSON.parse(cached);
+              if (parsed && parsed.profileCompleted) {
+                setProfile(parsed);
+                setUserRole(parsed.role || 'freelancer');
+                setCurrentScreen((prev) =>
+                  ['startup', 'auth', 'onboarding'].includes(prev) ? 'explore' : prev
+                );
+              }
+            } catch {}
+          } else {
+            getUserProfileFromFirestore(localSession.uid).then((prof) => {
+              if (prof && prof.profileCompleted && !isSessionExpired()) {
+                setProfile(prof);
+                setUserRole(prof.role || 'freelancer');
+                try {
+                  localStorage.setItem(`gigly_profile_${localSession.uid}`, JSON.stringify(prof));
+                } catch {}
+                setCurrentScreen((prev) =>
+                  ['startup', 'auth', 'onboarding'].includes(prev) ? 'explore' : prev
+                );
+              }
+            });
           }
-        } catch {}
-      } else {
-        getUserProfileFromFirestore(localSession.uid).then((prof) => {
-          if (prof && prof.profileCompleted) {
-            setProfile(prof);
-            setUserRole(prof.role || 'freelancer');
-            setCurrentScreen((prev) => (['auth', 'onboarding'].includes(prev) ? 'explore' : prev));
-          }
-        });
+        }
       }
     }
 
     const unsubAuth = onAuthStateChanged(auth, async (user) => {
       if (user) {
-        setCurrentUserId(user.uid);
+        // Reject persisted Firebase Auth if the 2-hour app session timeout has elapsed
+        if (isSessionExpired()) {
+          await logoutUser();
+          setCurrentUserId('guest-user');
+          setMatches([]);
+          setProfile(createEmptyProfile());
+          setSessionExpiredNotice('Your 2-hour session has expired. Please log in again.');
+          setCurrentScreen('auth');
+          return;
+        }
+
         const userEmail = (user.email || '').trim().toLowerCase();
+        if (!getActiveUserSession()) {
+          saveActiveUserSession({
+            uid: user.uid,
+            email: userEmail,
+            displayName: user.displayName || userEmail.split('@')[0],
+            isNewUser: false,
+          });
+        }
+
+        setCurrentUserId(user.uid);
 
         // 🌟 CRITICAL: If signed in with admin email (Google or password), route directly to Admin Portal!
         if (isAdminEmail(userEmail)) {
-          sessionStorage.setItem('gigly_admin_session', 'true');
+          try {
+            sessionStorage.setItem('gigly_admin_session', 'true');
+          } catch {}
           setProfile((prev) => ({
             ...prev,
             email: user.email || ADMIN_EMAIL,
@@ -258,7 +372,7 @@ export default function App() {
               setProfile(parsed);
               setUserRole(parsed.role || 'freelancer');
               setCurrentScreen((prev) =>
-                ['auth', 'onboarding'].includes(prev) ? 'explore' : prev
+                ['startup', 'auth', 'onboarding'].includes(prev) ? 'explore' : prev
               );
               return;
             }
@@ -275,7 +389,7 @@ export default function App() {
             localStorage.setItem(`gigly_profile_${user.uid}`, JSON.stringify(firestoreProf));
           } catch {}
           setCurrentScreen((prev) =>
-            ['auth', 'onboarding'].includes(prev) ? 'explore' : prev
+            ['startup', 'auth', 'onboarding'].includes(prev) ? 'explore' : prev
           );
         } else {
           // New user / new email: Immediately show profile setup
@@ -286,7 +400,7 @@ export default function App() {
             userId: user.uid,
             profileCompleted: false,
           }));
-          setCurrentScreen((prev) => (prev === 'startup' ? prev : 'onboarding'));
+          setCurrentScreen((prev) => (prev === 'startup' ? 'onboarding' : prev === 'auth' ? 'onboarding' : prev));
         }
       } else {
         const activeSess = getActiveUserSession();
@@ -462,9 +576,19 @@ export default function App() {
 
   // Handle Authentication Success
   const handleAuthSuccess = async (session?: AuthUserSession) => {
+    setSessionExpiredNotice(null);
     const user = auth.currentUser;
     const uid = session?.uid || user?.uid || currentUserId;
     const email = session?.email || user?.email || profile.email;
+
+    if (uid && uid !== 'guest-user' && !getActiveUserSession()) {
+      saveActiveUserSession({
+        uid,
+        email: email || '',
+        displayName: session?.displayName || user?.displayName || (email ? email.split('@')[0] : undefined),
+        isNewUser: session?.isNewUser,
+      });
+    }
 
     // 🌟 Direct administrator immediately to Admin Portal
     if (isAdminEmail(email)) {
@@ -576,6 +700,7 @@ export default function App() {
       sessionStorage.removeItem('gigly_admin_session');
     } catch {}
     await logoutUser();
+    setSessionExpiredNotice(null);
     setCurrentUserId('guest-user');
     setMatches([]);
     setLastReadMessageIds({});
@@ -584,24 +709,7 @@ export default function App() {
     setAdModalState({ open: false });
     userBaselineLoadedRef.current = null;
     prevMatchesRef.current = [];
-    setProfile({
-      name: '',
-      role: 'freelancer',
-      roleTitle: '',
-      rateOrBudget: '',
-      bio: '',
-      skills: [],
-      email: '',
-      avatarInitials: '',
-      verified: false,
-      profileCompleted: false,
-      isActive: true,
-      stats: {
-        appliedOrPosted: 0,
-        hired: 0,
-        ratingOrResponse: '100%',
-      },
-    });
+    setProfile(createEmptyProfile());
     setCurrentScreen('auth');
   };
 
@@ -979,7 +1087,22 @@ export default function App() {
     <div className="min-h-screen bg-[#FFFCF5] flex justify-center text-[#1A1A1A]">
       {/* 1. STARTUP ANIMATION SCREEN */}
       {currentScreen === 'startup' && (
-        <StartupAnimation onStart={() => setCurrentScreen('auth')} />
+        <StartupAnimation
+          onStart={async () => {
+            if (isSessionExpired()) {
+              await handleLogout();
+              setSessionExpiredNotice('Your 2-hour session has expired. Please log in again.');
+              setCurrentScreen('auth');
+              return;
+            }
+            const activeSess = getActiveUserSession();
+            if (activeSess && activeSess.uid) {
+              await handleAuthSuccess(activeSess);
+            } else {
+              setCurrentScreen('auth');
+            }
+          }}
+        />
       )}
 
       {/* 2. AUTH SCREEN */}
@@ -987,10 +1110,13 @@ export default function App() {
         <AuthScreen
           onSuccess={handleAuthSuccess}
           onAdminClick={() => {
+            setSessionExpiredNotice(null);
             sessionStorage.setItem('gigly_admin_session', 'true');
             setCurrentScreen('admin');
           }}
           onBackToStartup={() => setCurrentScreen('startup')}
+          sessionNotice={sessionExpiredNotice}
+          onDismissSessionNotice={() => setSessionExpiredNotice(null)}
         />
       )}
 

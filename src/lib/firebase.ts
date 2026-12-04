@@ -92,6 +92,15 @@ googleProvider.addScope('email');
 export async function signInWithGoogle() {
   try {
     const result = await signInWithPopup(auth, googleProvider);
+    if (result?.user) {
+      const cleanEmail = (result.user.email || '').trim().toLowerCase();
+      saveActiveUserSession({
+        uid: result.user.uid,
+        email: cleanEmail,
+        displayName: result.user.displayName || cleanEmail.split('@')[0],
+        isNewUser: false,
+      });
+    }
     return result;
   } catch (error: any) {
     // If popup is blocked or fails in iframe, offer redirect or informative error
@@ -118,6 +127,15 @@ appleProvider.addScope('name');
 export async function signInWithApple() {
   try {
     const result = await signInWithPopup(auth, appleProvider);
+    if (result?.user) {
+      const cleanEmail = (result.user.email || '').trim().toLowerCase();
+      saveActiveUserSession({
+        uid: result.user.uid,
+        email: cleanEmail,
+        displayName: result.user.displayName || cleanEmail.split('@')[0],
+        isNewUser: false,
+      });
+    }
     return result;
   } catch (error: any) {
     if (error?.code === 'auth/popup-blocked') {
@@ -199,17 +217,97 @@ export function encodeEmailKey(email: string): string {
   return email.trim().toLowerCase().replace(/[^a-z0-9]/g, '_');
 }
 
+export const SESSION_TIMEOUT_MS = 2 * 60 * 60 * 1000; // 2 hours
+const SESSION_STORAGE_KEY = 'gigly_active_user';
+const SESSION_EXPIRES_AT_KEY = 'gigly_session_expires_at';
+
 export interface AuthUserSession {
   uid: string;
   email: string;
   displayName?: string;
   isNewUser?: boolean;
+  loggedInAt?: number;
+  expiresAt?: number;
 }
 
-export function getActiveUserSession(): AuthUserSession | null {
+export function saveActiveUserSession(
+  session: Omit<AuthUserSession, 'loggedInAt' | 'expiresAt'>
+): AuthUserSession {
+  const now = Date.now();
+  const fullSession: AuthUserSession = {
+    ...session,
+    loggedInAt: now,
+    expiresAt: now + SESSION_TIMEOUT_MS,
+  };
   try {
-    const raw = localStorage.getItem('gigly_active_user');
-    if (raw) return JSON.parse(raw);
+    localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(fullSession));
+    localStorage.setItem(SESSION_EXPIRES_AT_KEY, String(fullSession.expiresAt));
+  } catch {}
+  return fullSession;
+}
+
+export function isSessionExpired(now = Date.now()): boolean {
+  try {
+    const rawExpiry = localStorage.getItem(SESSION_EXPIRES_AT_KEY);
+    if (rawExpiry) {
+      const parsedExpiry = Number(rawExpiry);
+      if (Number.isFinite(parsedExpiry) && parsedExpiry > 0) {
+        return now >= parsedExpiry;
+      }
+    }
+
+    const raw = localStorage.getItem(SESSION_STORAGE_KEY);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw) as AuthUserSession;
+    const expiresAt =
+      typeof parsed?.expiresAt === 'number'
+        ? parsed.expiresAt
+        : typeof parsed?.loggedInAt === 'number'
+        ? parsed.loggedInAt + SESSION_TIMEOUT_MS
+        : null;
+    if (typeof expiresAt === 'number' && Number.isFinite(expiresAt)) {
+      return now >= expiresAt;
+    }
+  } catch {}
+  return false;
+}
+
+export function getActiveUserSession(now = Date.now()): AuthUserSession | null {
+  try {
+    if (isSessionExpired(now)) {
+      return null;
+    }
+    const raw = localStorage.getItem(SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as AuthUserSession;
+    if (!parsed || !parsed.uid) return null;
+
+    let expiresAt =
+      typeof parsed.expiresAt === 'number'
+        ? parsed.expiresAt
+        : typeof parsed.loggedInAt === 'number'
+        ? parsed.loggedInAt + SESSION_TIMEOUT_MS
+        : Number(localStorage.getItem(SESSION_EXPIRES_AT_KEY));
+
+    if (!Number.isFinite(expiresAt) || expiresAt <= 0) {
+      // Legacy session stored prior to timeout tracking: assign a 2-hour window starting now
+      const updated = saveActiveUserSession({
+        uid: parsed.uid,
+        email: parsed.email,
+        displayName: parsed.displayName,
+        isNewUser: parsed.isNewUser,
+      });
+      return updated;
+    }
+
+    if (now >= expiresAt) {
+      return null;
+    }
+
+    return {
+      ...parsed,
+      expiresAt,
+    };
   } catch {}
   return null;
 }
@@ -219,7 +317,8 @@ export async function logoutUser() {
     await auth.signOut();
   } catch {}
   try {
-    localStorage.removeItem('gigly_active_user');
+    localStorage.removeItem(SESSION_STORAGE_KEY);
+    localStorage.removeItem(SESSION_EXPIRES_AT_KEY);
     sessionStorage.removeItem('gigly_admin_session');
   } catch {}
 }
@@ -358,13 +457,12 @@ export async function loginOrRegisterAccount(
     }
 
     if (userCred && userCred.user) {
-      const session: AuthUserSession = {
+      const session = saveActiveUserSession({
         uid: userCred.user.uid,
         email: cleanEmail,
         displayName: userCred.user.displayName || cleanEmail.split('@')[0],
         isNewUser: mode === 'signup',
-      };
-      localStorage.setItem('gigly_active_user', JSON.stringify(session));
+      });
 
       // Also record in Firestore accounts collection for cross-system reference
       try {
@@ -431,13 +529,12 @@ export async function loginOrRegisterAccount(
       console.warn('Firestore setDoc account notice:', err);
     }
 
-    const session: AuthUserSession = {
+    const session = saveActiveUserSession({
       uid: generatedUid,
       email: cleanEmail,
       displayName: cleanEmail.split('@')[0],
       isNewUser: true,
-    };
-    localStorage.setItem('gigly_active_user', JSON.stringify(session));
+    });
     return session;
   } else {
     // Mode is 'login' — strictly require verified credentials
@@ -448,12 +545,11 @@ export async function loginOrRegisterAccount(
         if (!ok) {
           throw new Error('Invalid email or password. Please verify your credentials.');
         }
-        const session: AuthUserSession = {
+        const session = saveActiveUserSession({
           uid: data.uid || generatedUid,
           email: cleanEmail,
           isNewUser: false,
-        };
-        localStorage.setItem('gigly_active_user', JSON.stringify(session));
+        });
         return session;
       }
 
@@ -461,12 +557,11 @@ export async function loginOrRegisterAccount(
         if (data.password !== cleanPassword) {
           throw new Error('Invalid email or password. Please verify your credentials.');
         }
-        const session: AuthUserSession = {
+        const session = saveActiveUserSession({
           uid: data.uid || generatedUid,
           email: cleanEmail,
           isNewUser: false,
-        };
-        localStorage.setItem('gigly_active_user', JSON.stringify(session));
+        });
         return session;
       }
 
@@ -1607,7 +1702,8 @@ export function clearUserLocalCaches(userId: string, email?: string) {
   }
 
   try {
-    localStorage.removeItem('gigly_active_user');
+    localStorage.removeItem(SESSION_STORAGE_KEY);
+    localStorage.removeItem(SESSION_EXPIRES_AT_KEY);
     sessionStorage.removeItem('gigly_admin_session');
 
     ids.forEach((id) => {

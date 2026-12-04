@@ -16,6 +16,7 @@ import {
   signInWithGoogle,
   loginOrRegisterAccount,
   checkEmailAlreadyRegistered,
+  saveActiveUserSession,
   AuthUserSession,
 } from '../lib/firebase';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -26,11 +27,19 @@ interface AuthScreenProps {
   onSuccess: (session?: AuthUserSession) => Promise<void> | void;
   onAdminClick: () => void;
   onBackToStartup: () => void;
+  sessionNotice?: string | null;
+  onDismissSessionNotice?: () => void;
 }
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
-export function AuthScreen({ onSuccess, onAdminClick, onBackToStartup }: AuthScreenProps) {
+export function AuthScreen({
+  onSuccess,
+  onAdminClick,
+  onBackToStartup,
+  sessionNotice,
+  onDismissSessionNotice,
+}: AuthScreenProps) {
   const [tab, setTab] = useState<'login' | 'signup'>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -215,19 +224,18 @@ export function AuthScreen({ onSuccess, onAdminClick, onBackToStartup }: AuthScr
       const result = await signInWithGoogle();
       if (result && result.user) {
         const cleanEmail = result.user.email?.toLowerCase() || '';
+        const session = saveActiveUserSession({
+          uid: result.user.uid,
+          email: cleanEmail,
+          displayName: result.user.displayName || cleanEmail.split('@')[0],
+          isNewUser: false,
+        });
+
         if (cleanEmail === 'giglycompany@gmail.com') {
           sessionStorage.setItem('gigly_admin_session', 'true');
           onAdminClick();
           return;
         }
-
-        const session: AuthUserSession = {
-          uid: result.user.uid,
-          email: cleanEmail,
-          displayName: result.user.displayName || cleanEmail.split('@')[0],
-          isNewUser: false,
-        };
-        localStorage.setItem('gigly_active_user', JSON.stringify(session));
 
         await onSuccess(session);
       }
@@ -532,6 +540,22 @@ export function AuthScreen({ onSuccess, onAdminClick, onBackToStartup }: AuthScr
                     Use Email & OTP
                   </button>
                 </div>
+              </div>
+            )}
+
+            {sessionNotice && !error && (
+              <div className="p-3 mb-4 rounded-xl bg-[#FFF9E6] border-[1.5px] border-black text-black text-[12px] font-semibold flex items-start justify-between gap-2 shadow-[2px_2px_0px_0px_#000]">
+                <span>{sessionNotice}</span>
+                {onDismissSessionNotice && (
+                  <button
+                    type="button"
+                    onClick={onDismissSessionNotice}
+                    className="text-black/70 hover:text-black cursor-pointer flex-shrink-0"
+                    title="Dismiss"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
               </div>
             )}
 
